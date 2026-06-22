@@ -52,8 +52,6 @@
 [![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-compatible-blue.svg)]()
 
 *Agents don't get smarter by remembering more. They get smarter by remembering better.*
-*Less memory = better work*
-
 
 </div>
 
