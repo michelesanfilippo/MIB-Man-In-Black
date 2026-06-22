@@ -11,3 +11,9 @@ build/
 .env
 *.log
 ~/.mib/
+.claude/
+.github/copilot-instructions.md
+.github/copilot-context.md
+*.key
+*.pem
+secrets/
