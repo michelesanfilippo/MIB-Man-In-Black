@@ -175,11 +175,10 @@ Measured against naive append-only memory (all entries injected flat, no curatio
 | Day 30 | 3,370 | 344 | **90%** |
 | Day 90 | 10,120 | 344 | **97%** |
 | Day 180 | 20,306 | 346 | **98%** |
-| **Cumulative (180 sessions, 6 months)** | — | — | **96.6%** (~1.77M tokens) |
+| **Cumulative (180 sessions, 6 months)** | — | — | **96.6%** |
 
 The gap compounds over time because naive memory grows unboundedly while MIB keeps DNA at a stable size via decay and Neuralyzation.
 
-> Token model: 1 token = 4 chars. Naive baseline = flat append-only dump of all entries, no ordering, no curation.  
 > Run `python benchmarks/mib_report.py` to reproduce on your machine.
 
 ---
