@@ -271,6 +271,11 @@ def help_cmd():
             ("mib install --hook claude-code|copilot", "Install session hooks into Claude Code or Copilot"),
             ("mib set-statusbar [--editor auto|claude|copilot]", "Wire MIB status bar into your editor"),
         ]),
+        ("GitHub Copilot", [
+            ("mib copilot-sync [--agent NAME]",              "End-of-session sync: run pipeline + rewrite copilot-instructions.md"),
+            ("mib copilot-sync --transcript TEXT",           "Same, with transcript for event extraction and learning"),
+            ("cat session.txt | mib copilot-sync",          "Same, piping transcript from a file"),
+        ]),
         ("Daily use", [
             ("mib status [--agent NAME]",    "Memory health score, coherence score, trigger state"),
             ("mib diff [--agent NAME]",      "What changed in the DNA since the last session"),
@@ -793,6 +798,79 @@ def _install_copilot(agent: str):
         encoding="utf-8",
     )
     console.print(f"[green]MIB context written to[/green] {instructions_path}")
+
+
+# ── copilot-sync ──────────────────────────────────────────────────────────────
+
+@main.command("copilot-sync")
+@click.option("--agent", default="user", help="Profile name (default: user)")
+@click.option(
+    "--transcript", default="", show_default=False,
+    help="Paste or pipe the session transcript so MIB can learn from it.",
+)
+def copilot_sync(agent: str, transcript: str):
+    """End-of-session sync for GitHub Copilot users.
+
+    Because Copilot has no session hooks, run this command after each chat to:
+
+    \b
+      1. Run the full MIB pipeline on the session transcript (decay, learn, neuralyze)
+      2. Rewrite .github/copilot-instructions.md with the updated DNA
+
+    Example — paste transcript inline:
+
+    \b
+      mib copilot-sync --transcript "User: ... Assistant: ..."
+
+    Example — pipe from a file:
+
+    \b
+      cat session.txt | mib copilot-sync
+
+    If no transcript is provided the pipeline still runs (decay + neuralyzation),
+    but no new events are extracted.
+    """
+    import sys
+
+    # Accept transcript from stdin if nothing was passed via --transcript
+    if not transcript and not sys.stdin.isatty():
+        transcript = sys.stdin.read()
+
+    m = _get_mib(agent)
+
+    # ── Step 1: run full session-end pipeline ─────────────────────────────────
+    console.print("[dim]Running MIB pipeline...[/dim]")
+    report = m.session_end(events=[], session_transcript=transcript)
+
+    h_color = "green" if report.health_score >= 70 else "yellow" if report.health_score >= 40 else "red"
+    c_color = "green" if report.coherence_score >= 70 else "yellow" if report.coherence_score >= 40 else "red"
+    console.print(
+        f"[{h_color}]H:{report.health_score}[/{h_color}]  "
+        f"[{c_color}]C:{report.coherence_score}[/{c_color}]  "
+        f"active:{report.total_active}  conflicts:{report.pending_conflicts}"
+    )
+
+    # ── Step 2: rewrite copilot-instructions.md ───────────────────────────────
+    instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
+    if not instructions_path.parent.exists():
+        console.print(
+            "[yellow]![/yellow] No .github/ directory found in the current folder.\n"
+            f"  Run this command from your project root, or create .github/ first.\n"
+            f"  Skipping copilot-instructions.md update."
+        )
+        return
+
+    context = m.inject_context()
+    instructions_path.write_text(
+        f"<!-- MIB DNA — auto-updated by mib copilot-sync -->\n{context}\n",
+        encoding="utf-8",
+    )
+    console.print(f"[green]✓[/green] DNA synced to [dim]{instructions_path}[/dim]")
+
+    if report.pending_conflicts:
+        console.print(f"[yellow]  {report.pending_conflicts} unresolved conflict(s) — run [bold]mib neuralyze[/bold] to resolve.[/yellow]")
+    if report.promotions_available:
+        console.print(f"[dim]  {report.promotions_available} promotion(s) ready — will apply on next neuralyze.[/dim]")
 
 
 # ── serve (MCP) ───────────────────────────────────────────────────────────────
