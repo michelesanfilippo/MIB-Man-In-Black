@@ -1,0 +1,816 @@
+"""
+MIB CLI — entry point for `mib` command.
+"""
+import json
+import sys
+from pathlib import Path
+from typing import Optional
+
+import click
+from rich.console import Console
+from rich.table import Table
+from rich.panel import Panel
+from rich import print as rprint
+
+from mib.core.engine import MIB
+
+console = Console()
+
+
+def _build_llm_client():
+    """
+    Auto-initialize an Anthropic client from the environment.
+    Returns None if the key is not set — MIB runs in local-only mode.
+    All LLM calls stay between this machine and the Anthropic API.
+    No data is sent anywhere else.
+    """
+    import os
+    api_key = os.environ.get("ANTHROPIC_API_KEY")
+    if not api_key:
+        return None
+    try:
+        import anthropic
+        return anthropic.Anthropic(api_key=api_key)
+    except Exception:
+        return None
+
+
+def _get_mib(agent: str = "user") -> MIB:
+    return MIB(agent=agent, llm_client=_build_llm_client())
+
+
+@click.group()
+@click.version_option(package_name="mib-neuralyzer")
+def main():
+    """MIB — Memory curation and identity inference for AI agents."""
+
+
+# ── setup ─────────────────────────────────────────────────────────────────────
+
+@main.command()
+def setup():
+    """First-run setup: initialize DNA, configure API key, install hooks."""
+    import os
+
+    console.print("\n[bold]MIB Setup[/bold]")
+    console.print("[dim]All data stays local on this machine. No telemetry, no remote storage.[/dim]\n")
+
+    # ── Step 1: initialize DNA store ─────────────────────────────────────────
+    console.print(
+        "[dim]Profile name: how MIB identifies your DNA store on this machine.\n"
+        "Use the default [bold]user[/bold] unless you have multiple distinct profiles\n"
+        "(e.g. separate work and personal contexts).[/dim]"
+    )
+    agent = click.prompt("Profile name", default="user")
+    base = Path.home() / ".mib" / "agents" / agent
+    base.mkdir(parents=True, exist_ok=True)
+    for subdir in ["archive", "telemetry"]:
+        (base / subdir).mkdir(exist_ok=True)
+    shared = Path.home() / ".mib" / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+    console.print(f"[green]✓[/green] DNA initialized at [dim]{base}[/dim]")
+
+    # ── Step 2: LLM provider ──────────────────────────────────────────────────
+    console.print("\n[bold]LLM provider[/bold]")
+    console.print(
+        "[dim]MIB uses an LLM for event extraction, privacy filtering, and semantic recall.\n"
+        "Without LLM features, MIB runs in local-only mode\n"
+        "(decay, conflict detection, Neuralyzation all work).[/dim]"
+    )
+
+    provider = click.prompt(
+        "Which AI provider are you using?",
+        type=click.Choice(["anthropic", "bedrock", "copilot", "skip"], case_sensitive=False),
+        default="skip",
+    )
+
+    if provider == "anthropic":
+        existing_key = os.environ.get("ANTHROPIC_API_KEY", "")
+        if existing_key:
+            console.print("[green]✓[/green] ANTHROPIC_API_KEY already set in environment.")
+        else:
+            api_key = click.prompt(
+                "Anthropic API key",
+                default="",
+                hide_input=True,
+            )
+            if api_key:
+                _write_api_key_to_profile(api_key)
+                console.print("[green]✓[/green] API key saved.")
+            else:
+                console.print("[yellow]![/yellow] No key provided — falling back to local-only mode.")
+    elif provider == "bedrock":
+        console.print(
+            "[dim]AWS Bedrock mode — MIB will use your AWS credentials from the environment.[/dim]"
+        )
+        console.print("[green]✓[/green] Bedrock mode — no API key required.")
+    elif provider == "copilot":
+        console.print(
+            "[dim]GitHub Copilot mode — MIB runs in local-only mode.\n"
+            "Context will be injected into Copilot via copilot-instructions.md.[/dim]"
+        )
+        console.print("[green]✓[/green] Copilot mode — no API key required.")
+    else:
+        console.print("[yellow]![/yellow] Running in local-only mode. Set ANTHROPIC_API_KEY later to enable LLM features.")
+
+    # ── Step 3: detect project context ───────────────────────────────────────
+    cwd = Path.cwd()
+    has_claude = (cwd / ".claude").exists()
+    has_git    = (cwd / ".git").exists()
+
+    console.print("\n[bold]Hook installation[/bold]")
+    console.print(f"[dim]Current directory: {cwd}[/dim]")
+
+    if has_claude or click.confirm("Install Claude Code hooks in this directory?", default=has_claude):
+        _install_claude_code(agent)
+
+    if has_git or click.confirm("Install GitHub Copilot context file in this directory?", default=False):
+        _install_copilot(agent)
+
+    # ── Step 4: PATH check (Windows only) ────────────────────────────────────
+    import platform, shutil
+    if platform.system() == "Windows" and not shutil.which("mib"):
+        import sys
+        scripts_dir = Path(sys.executable).parent / "Scripts"
+        console.print("\n[yellow bold]PATH notice[/yellow bold]")
+        console.print(
+            f"[yellow]The [bold]mib[/bold] command is installed at:[/yellow]\n"
+            f"  [dim]{scripts_dir}[/dim]\n"
+            "[yellow]but that directory is not on your PATH yet.\n"
+            "To fix it permanently, run this in PowerShell:[/yellow]\n\n"
+            f'  [bold]$env:PATH += ";{scripts_dir}"[/bold]  [dim]# current session[/dim]\n\n'
+            "  Or add it permanently via System Properties → Environment Variables.\n\n"
+            "  Alternatively, use [bold]python -m mib[/bold] as a fallback anytime."
+        )
+
+    # ── Summary ───────────────────────────────────────────────────────────────
+    console.print("\n[bold green]MIB is ready.[/bold green]")
+    console.print(
+        f"\n  [dim]DNA path:  {base}[/dim]\n"
+        f"  [dim]Agent:     {agent}[/dim]\n"
+        f"  [dim]LLM mode:  {'enabled' if os.environ.get('ANTHROPIC_API_KEY') else 'local-only'}[/dim]\n"
+    )
+    console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]\n")
+
+
+def _write_api_key_to_profile(api_key: str) -> None:
+    """Best-effort: append ANTHROPIC_API_KEY export to shell profile."""
+    import os
+    import platform
+
+    line = f'\nexport ANTHROPIC_API_KEY="{api_key}"\n'
+    line_ps = f'\n$env:ANTHROPIC_API_KEY = "{api_key}"\n'
+
+    if platform.system() == "Windows":
+        # PowerShell profile
+        ps_profile = Path.home() / "Documents" / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
+        try:
+            ps_profile.parent.mkdir(parents=True, exist_ok=True)
+            with open(ps_profile, "a", encoding="utf-8") as f:
+                f.write(line_ps)
+            console.print(f"[dim]  API key appended to {ps_profile}[/dim]")
+            console.print("[dim]  Restart your terminal or run: . $PROFILE[/dim]")
+        except Exception:
+            console.print(f"[yellow]  Could not write to profile. Set manually:[/yellow]")
+            console.print(f'  [dim]$env:ANTHROPIC_API_KEY = "{api_key[:8]}..."[/dim]')
+    else:
+        # Bash / Zsh
+        candidates = [
+            Path.home() / ".zshrc",
+            Path.home() / ".bashrc",
+            Path.home() / ".bash_profile",
+        ]
+        target = next((p for p in candidates if p.exists()), candidates[0])
+        try:
+            with open(target, "a", encoding="utf-8") as f:
+                f.write(line)
+            console.print(f"[dim]  API key appended to {target}[/dim]")
+            console.print(f"[dim]  Restart your terminal or run: source {target}[/dim]")
+        except Exception:
+            console.print(f"[yellow]  Could not write to profile. Set manually:[/yellow]")
+            console.print(f'  [dim]export ANTHROPIC_API_KEY="{api_key[:8]}..."[/dim]')
+
+
+# ── help ─────────────────────────────────────────────────────────────────────
+
+@main.command("help")
+def help_cmd():
+    """Show all available commands with descriptions."""
+    console.print("\n[bold]MIB — Man In Black · Neuralyzer[/bold]")
+    console.print("[dim]Memory curation and identity inference for AI agents.[/dim]\n")
+
+    sections = [
+        ("Setup", [
+            ("mib setup",                   "First-run wizard: DNA init, provider config, hook install"),
+            ("mib init [--agent NAME]",      "Initialize DNA for an agent without the full wizard"),
+            ("mib install --hook claude-code|copilot", "Install session hooks into Claude Code or Copilot"),
+            ("mib set-statusbar [--editor auto|claude|copilot]", "Wire MIB status bar into your editor"),
+        ]),
+        ("Daily use", [
+            ("mib status [--agent NAME]",    "Memory health score, coherence score, trigger state"),
+            ("mib diff [--agent NAME]",      "What changed in the DNA since the last session"),
+            ("mib genome [--agent NAME]",    "Compact snapshot of the full active DNA"),
+            ("mib why ENTRY_ID [--agent NAME]", "Provenance and reinforcement history for one entry"),
+        ]),
+        ("Neuralyzation", [
+            ("mib neuralyze [--agent NAME]",          "Run the Neuralyzer (archive, promote, consolidate)"),
+            ("mib neuralyze --explain [--agent NAME]", "Preview what Neuralyzation would do — no changes applied"),
+        ]),
+        ("Hooks (called automatically)", [
+            ("mib hook session-start --agent NAME", "SessionStart: inject DNA context into the agent"),
+            ("mib hook stop --agent NAME",          "Stop: buffer reinforcements (no disk I/O)"),
+            ("mib hook session-end --agent NAME",   "SessionEnd: full pipeline — decay, promote, learn"),
+        ]),
+        ("Advanced", [
+            ("mib upgrade",                  "Upgrade MIB to the latest version (auto-detects source)"),
+            ("mib serve [--agent NAME]",     "Start MIB as an MCP server (requires mib[mcp])"),
+            ("mib status-line [--agent NAME]", "Emit a single status line for custom status bar scripts"),
+        ]),
+    ]
+
+    for title, commands in sections:
+        console.print(f"[bold cyan]{title}[/bold cyan]")
+        for cmd, desc in commands:
+            console.print(f"  [green]{cmd:<52}[/green] {desc}")
+        console.print()
+
+    console.print("[dim]All commands accept --help for full option details, e.g. [bold]mib setup --help[/bold][/dim]\n")
+
+
+# ── init ─────────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user", help="Profile name (default: user)")
+def init(agent: str):
+    """Initialize MIB for the current user or agent."""
+    base = Path.home() / ".mib" / "agents" / agent
+    base.mkdir(parents=True, exist_ok=True)
+    for subdir in ["archive", "telemetry"]:
+        (base / subdir).mkdir(exist_ok=True)
+
+    shared = Path.home() / ".mib" / "shared"
+    shared.mkdir(parents=True, exist_ok=True)
+
+    console.print(f"[green]MIB initialized for agent:[/green] {agent}")
+    console.print(f"[dim]DNA path: {base}[/dim]")
+
+
+# ── status ────────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+def status(agent: str):
+    """Show memory health and trigger score."""
+    m = _get_mib(agent)
+    report = m.status()
+
+    h_color = "green" if report.health_score >= 70 else "yellow" if report.health_score >= 40 else "red"
+    c_color = "green" if report.coherence_score >= 70 else "yellow" if report.coherence_score >= 40 else "red"
+
+    import os
+    llm_mode = "enabled (Haiku)" if os.environ.get("ANTHROPIC_API_KEY") else "local-only"
+    llm_color = "green" if os.environ.get("ANTHROPIC_API_KEY") else "yellow"
+
+    panel_content = (
+        f"[{h_color}]Health:    {report.health_score:>3}/100[/{h_color}]\n"
+        f"[{c_color}]Coherence: {report.coherence_score:>3}/100[/{c_color}]\n\n"
+        f"Active entries:   {report.total_active}\n"
+        f"Archived entries: {report.total_archived}\n"
+        f"Pending conflicts:{report.pending_conflicts}\n"
+        f"Promotions ready: {report.promotions_available}\n\n"
+        f"[dim]Trigger score: {report.trigger_score.total:.2f} "
+        f"({'FIRES' if report.trigger_score.should_fire else 'below threshold'})[/dim]\n"
+        f"[{llm_color}]LLM mode:  {llm_mode}[/{llm_color}]\n"
+        f"[dim]DNA path:  {Path.home() / '.mib' / 'agents' / agent}[/dim]"
+    )
+    console.print(Panel(panel_content, title=f"[bold]MIB Status — {agent}[/bold]", border_style="blue"))
+
+
+# ── neuralyze ─────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+@click.option("--explain", is_flag=True, help="Preview without applying changes")
+def neuralyze(agent: str, explain: bool):
+    """Run the Neuralyzer. Use --explain for a dry-run preview."""
+    m = _get_mib(agent)
+    result = m.neuralyze(dry_run=explain)
+
+    if explain:
+        console.print(Panel(_format_neuralyze_preview(result),
+                            title="[bold]Neuralyzation Preview[/bold]",
+                            border_style="yellow"))
+        console.print("[dim]No changes applied. Run without --explain to proceed.[/dim]")
+    else:
+        console.print(Panel(_format_neuralyze_preview(result),
+                            title="[bold]Neuralyzation Complete[/bold]",
+                            border_style="green"))
+
+
+def _format_neuralyze_preview(result: dict) -> str:
+    lines = []
+    for action, entries in result.items():
+        if not entries:
+            continue
+        lines.append(f"[bold]{action.upper()}  ({len(entries)})[/bold]")
+        for e in entries:
+            lines.append(f"  · {e.get('id','?')}  {e.get('type','?')}  \"{e.get('content','?')}\"  [{e.get('reason','')}]")
+        lines.append("")
+    if "health_delta" in result:
+        lines.append(f"Health: {result['health_before']} → {result['health_after']}  |  "
+                     f"Coherence: {result['coherence_before']} → {result['coherence_after']}")
+    return "\n".join(lines) if lines else "Nothing to do."
+
+
+# ── diff ──────────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+def diff(agent: str):
+    """Show what changed in the DNA since the last session."""
+    m = _get_mib(agent)
+    d = m.diff()
+
+    table = Table(title=f"MIB diff — {agent}", show_header=True, header_style="bold")
+    table.add_column("Action", style="cyan", width=12)
+    table.add_column("ID", width=10)
+    table.add_column("Type", width=12)
+    table.add_column("Content")
+
+    icons = {
+        "promoted": "↑",
+        "archived": "⊘",
+        "new": "⊕",
+        "conflict": "⚑",
+        "reinforced": "●",
+        "protected": "🔒",
+    }
+    for action, entries in d.items():
+        for e in entries:
+            icon = icons.get(action, " ")
+            table.add_row(
+                f"{icon} {action}",
+                e.get("id", ""),
+                e.get("type", ""),
+                e.get("content", "")[:80],
+            )
+
+    console.print(table)
+    if "health_delta" in d:
+        console.print(f"\nHealth: {d['health_before']} → {d['health_after']}  "
+                      f"Coherence: {d['coherence_before']} → {d['coherence_after']}")
+
+
+# ── why ───────────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.argument("entry_id")
+@click.option("--agent", default="user")
+def why(entry_id: str, agent: str):
+    """Show provenance and history for a memory entry."""
+    m = _get_mib(agent)
+    info = m.why(entry_id)
+    if not info:
+        console.print(f"[red]Entry {entry_id} not found.[/red]")
+        return
+    rprint(info)
+
+
+# ── genome ────────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+def genome(agent: str):
+    """Print a compact snapshot of the active DNA."""
+    m = _get_mib(agent)
+    snapshot = m.genome()
+    console.print(Panel(snapshot, title=f"[bold]MIB Genome — {agent}[/bold]", border_style="magenta"))
+
+
+# ── hook helpers ─────────────────────────────────────────────────────────────
+
+def _log_hook_error(hook_name: str, agent: str, exc: Exception) -> None:
+    import datetime, traceback
+    log_path = Path.home() / ".mib" / "mib_error.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(f"[{datetime.datetime.now().isoformat()}] hook:{hook_name} agent:{agent}\n")
+            f.write(traceback.format_exc() + "\n")
+    except Exception:
+        pass
+
+
+def _write_last_report(agent: str, report) -> None:
+    import json as _json
+    report_path = Path.home() / ".mib" / "agents" / agent / "last_report.json"
+    try:
+        data = {
+            "health_score": report.health_score,
+            "coherence_score": report.coherence_score,
+            "pending_conflicts": report.pending_conflicts,
+            "promotions_available": report.promotions_available,
+        }
+        report_path.write_text(_json.dumps(data), encoding="utf-8")
+    except Exception:
+        pass
+
+
+# ── hook ─────────────────────────────────────────────────────────────────────
+
+@main.group()
+def hook():
+    """Hook commands called by Claude Code / Copilot integration."""
+
+
+@hook.command("session-start")
+@click.option("--agent", default="user")
+@click.option("--topic", default=None)
+def hook_session_start(agent: str, topic: Optional[str]):
+    """SessionStart hook — outputs DNA context to stdout."""
+    try:
+        m = _get_mib(agent)
+        context = m.session_start(topic=topic)
+        output = {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": context,
+            }
+        }
+        print(json.dumps(output))
+    except Exception as exc:
+        _log_hook_error("session-start", agent, exc)
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": ""}}))
+
+
+@hook.command("stop")
+@click.option("--agent", default="user")
+@click.option("--ids", default="", help="Comma-separated referenced entry IDs")
+def hook_stop(agent: str, ids: str):
+    """Stop hook — buffers reinforcements (async, no output)."""
+    referenced = [i.strip() for i in ids.split(",") if i.strip()]
+    m = _get_mib(agent)
+    m.stop(referenced)
+
+
+@hook.command("session-end")
+@click.option("--agent", default="user")
+@click.option("--transcript", default="", help="Session transcript for mib learn")
+def hook_session_end(agent: str, transcript: str):
+    """SessionEnd hook — runs full pipeline."""
+    try:
+        m = _get_mib(agent)
+        report = m.session_end(events=[], session_transcript=transcript)
+
+        # Auto-refresh Copilot instructions if the file already exists
+        instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
+        if instructions_path.exists():
+            context = m.inject_context()
+            instructions_path.write_text(
+                f"<!-- MIB DNA — auto-updated by mib hook session-end -->\n{context}\n",
+                encoding="utf-8",
+            )
+
+        # Write last known scores for status-line polling
+        _write_last_report(agent, report)
+
+        console.print(
+            f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]",
+            file=sys.stderr,
+        )
+    except Exception as exc:
+        _log_hook_error("session-end", agent, exc)
+
+
+# ── status-line ──────────────────────────────────────────────────────────────
+
+@main.command("status-line")
+@click.option("--agent", default="user")
+def status_line(agent: str):
+    """Emit a single-line status for the Claude Code status bar."""
+    import os
+    try:
+        m = _get_mib(agent)
+        report = m.status()
+        h = report.health_score
+        c = report.coherence_score
+        h_color = "\033[32m" if h >= 70 else "\033[33m" if h >= 40 else "\033[31m"
+        c_color = "\033[32m" if c >= 70 else "\033[33m" if c >= 40 else "\033[31m"
+        reset = "\033[0m"
+
+        warns = []
+        if report.pending_conflicts > 0:
+            warns.append(f"⚑{report.pending_conflicts}")
+        if report.promotions_available > 0:
+            warns.append(f"↑{report.promotions_available}")
+        warn_str = (" " + " ".join(warns)) if warns else ""
+
+        llm = "" if os.environ.get("ANTHROPIC_API_KEY") else " [local]"
+        print(f"MIB {h_color}H:{h}{reset} {c_color}C:{c}{reset}{warn_str}{llm}", flush=True)
+    except Exception as exc:
+        log_path = Path.home() / ".mib" / "mib_error.log"
+        try:
+            with open(log_path, "a", encoding="utf-8") as f:
+                import datetime
+                f.write(f"[{datetime.datetime.now().isoformat()}] status-line error: {exc}\n")
+        except Exception:
+            pass
+        print("MIB \033[31m?\033[0m", flush=True)
+
+
+# ── set-statusbar ────────────────────────────────────────────────────────────
+
+_STATUSBAR_PS1 = '''\
+# MIB status bar — auto-generated by `mib set-statusbar`
+# Shows: MIB H:XX C:XX | ctx[bar XX%]  +  ⚠ err if errors in last 24h
+$ErrorActionPreference = 'SilentlyContinue'
+
+function Read-Stdin {
+    try {
+        if ([Console]::IsInputRedirected) {
+            $raw = [Console]::In.ReadToEnd()
+            if ($raw.Trim()) { return $raw | ConvertFrom-Json }
+        }
+    } catch {}
+    return $null
+}
+
+function Get-CtxPart($payload) {
+    if (-not $payload) { return '' }
+    $pct = $payload.context_window?.used_percentage
+    if ($null -eq $pct) { return '' }
+    $u      = [Math]::Floor([double]$pct)
+    $filled = [Math]::Round($u * 10 / 100)
+    $bar    = '#' * $filled + '-' * (10 - $filled)
+    $color  = if ($u -ge 80) { "`e[31m" } elseif ($u -ge 60) { "`e[33m" } else { "`e[32m" }
+    return " | ${color}ctx[$bar $u%]`e[0m"
+}
+
+function Get-MibPart {
+    $reportPath = Join-Path $HOME ".mib" "agents" "MIB_AGENT" "last_report.json"
+    $errorLog   = Join-Path $HOME ".mib" "mib_error.log"
+
+    $errFlag = ''
+    if (Test-Path $errorLog) {
+        $age = (Get-Date) - (Get-Item $errorLog).LastWriteTime
+        if ($age.TotalHours -lt 24) { $errFlag = " `e[31m⚠ err`e[0m" }
+    }
+
+    if (-not (Test-Path $reportPath)) { return "MIB `e[33m--`e[0m${errFlag}" }
+
+    try {
+        $r     = Get-Content $reportPath -Raw | ConvertFrom-Json
+        $h     = [int]$r.health_score
+        $c     = [int]$r.coherence_score
+        $hc    = if ($h -ge 70) { "`e[32m" } elseif ($h -ge 40) { "`e[33m" } else { "`e[31m" }
+        $cc    = if ($c -ge 70) { "`e[32m" } elseif ($c -ge 40) { "`e[33m" } else { "`e[31m" }
+        $reset = "`e[0m"
+        return "MIB ${hc}H:${h}${reset} ${cc}C:${c}${reset}${errFlag}"
+    } catch {
+        return "MIB `e[31m?`e[0m${errFlag}"
+    }
+}
+
+$payload = Read-Stdin
+$mib     = Get-MibPart
+$ctx     = Get-CtxPart $payload
+[Console]::Write("${mib}${ctx}`n")
+'''
+
+_STATUSBAR_SH = '''\
+#!/usr/bin/env bash
+# MIB status bar — auto-generated by `mib set-statusbar`
+REPORT="$HOME/.mib/agents/MIB_AGENT/last_report.json"
+ERROR_LOG="$HOME/.mib/mib_error.log"
+
+err_flag=""
+if [ -f "$ERROR_LOG" ]; then
+    age=$(( $(date +%s) - $(date -r "$ERROR_LOG" +%s 2>/dev/null || echo 0) ))
+    [ "$age" -lt 86400 ] && err_flag=" \\033[31m⚠ err\\033[0m"
+fi
+
+if [ ! -f "$REPORT" ]; then
+    printf "MIB \\033[33m--\\033[0m%s\\n" "$err_flag"
+    exit 0
+fi
+
+h=$(python3 -c "import json,sys; d=json.load(open('$REPORT')); print(d['health_score'])" 2>/dev/null)
+c=$(python3 -c "import json,sys; d=json.load(open('$REPORT')); print(d['coherence_score'])" 2>/dev/null)
+
+color() { local v=$1; if [ "$v" -ge 70 ]; then echo "\\033[32m"; elif [ "$v" -ge 40 ]; then echo "\\033[33m"; else echo "\\033[31m"; fi; }
+R="\\033[0m"
+
+printf "MIB $(color $h)H:%s$R $(color $c)C:%s$R%s\\n" "$h" "$c" "$err_flag"
+'''
+
+
+@main.command("set-statusbar")
+@click.option("--agent", default="user", help="Profile name to track (default: user)")
+@click.option(
+    "--editor",
+    type=click.Choice(["claude", "copilot", "auto"], case_sensitive=False),
+    default="auto",
+    help="Target editor (auto detects from filesystem).",
+)
+def set_statusbar(agent: str, editor: str):
+    """Install the MIB status bar into your editor settings.
+
+    Generates a platform-appropriate script in ~/.mib/scripts/ and
+    wires it into the editor settings as the statusLine command.
+    Shows: MIB H:XX C:XX | context window usage. Nothing else.
+
+    Supports Claude Code (~/.claude/settings.json) and
+    GitHub Copilot (~/.copilot/settings.json or VS Code settings).
+    """
+    import platform
+
+    scripts_dir = Path.home() / ".mib" / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+
+    is_windows = platform.system() == "Windows"
+    if is_windows:
+        script_path = scripts_dir / "statusbar.ps1"
+        content = _STATUSBAR_PS1.replace("MIB_AGENT", agent)
+        command = f"pwsh -NoProfile -NonInteractive -File {script_path}"
+    else:
+        script_path = scripts_dir / "statusbar.sh"
+        content = _STATUSBAR_SH.replace("MIB_AGENT", agent)
+        script_path.chmod(0o755)
+        command = str(script_path)
+
+    script_path.write_text(content, encoding="utf-8")
+    console.print(f"[green]✓[/green] Script written to [dim]{script_path}[/dim]")
+
+    # Detect editor if auto
+    resolved = editor
+    if editor == "auto":
+        if (Path.home() / ".claude").exists():
+            resolved = "claude"
+        elif (Path.home() / ".copilot").exists():
+            resolved = "copilot"
+        else:
+            console.print(
+                "[yellow]![/yellow] Could not auto-detect editor. "
+                "Use [bold]--editor claude[/bold] or [bold]--editor copilot[/bold]."
+            )
+            console.print(f"[dim]Script is ready at {script_path} — wire it manually.[/dim]")
+            return
+
+    if resolved == "claude":
+        settings_path = Path.home() / ".claude" / "settings.json"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        existing = {}
+        if settings_path.exists():
+            try:
+                existing = json.loads(settings_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        existing["statusLine"] = {"type": "command", "command": command, "refreshInterval": 60}
+        settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        console.print(f"[green]✓[/green] statusLine set in [dim]{settings_path}[/dim]")
+
+    elif resolved == "copilot":
+        # GitHub Copilot does not have a native statusLine hook — write to
+        # copilot-instructions.md so the context is injected at chat start.
+        instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
+        instructions_path.parent.mkdir(parents=True, exist_ok=True)
+        m = _get_mib(agent)
+        ctx = m.inject_context()
+        instructions_path.write_text(
+            f"<!-- MIB DNA — run `mib set-statusbar` to refresh -->\n{ctx}\n",
+            encoding="utf-8",
+        )
+        console.print(f"[green]✓[/green] Copilot context written to [dim]{instructions_path}[/dim]")
+        console.print(
+            "[dim]Note: GitHub Copilot has no status bar API — "
+            "MIB context is injected via copilot-instructions.md instead.[/dim]"
+        )
+
+    console.print(f"[dim]Status bar shows: MIB H:XX C:XX | ctx[bar XX%][/dim]")
+    console.print("[dim]Restart your editor to apply.[/dim]")
+
+
+# ── install ───────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--hook", "hook_target", type=click.Choice(["claude-code", "copilot"]), required=True)
+@click.option("--agent", default="user")
+def install(hook_target: str, agent: str):
+    """Install MIB hooks into Claude Code or GitHub Copilot."""
+    if hook_target == "claude-code":
+        _install_claude_code(agent)
+    elif hook_target == "copilot":
+        _install_copilot(agent)
+
+
+def _install_claude_code(agent: str):
+    settings_path = Path.cwd() / ".claude" / "settings.json"
+    settings_path.parent.mkdir(exist_ok=True)
+
+    existing = {}
+    if settings_path.exists():
+        existing = json.loads(settings_path.read_text())
+
+    hooks = existing.setdefault("hooks", {})
+    hooks["SessionStart"] = [{"matcher": "", "hooks": [{"type": "command", "command": f"mib hook session-start --agent {agent}"}]}]
+    hooks["SessionEnd"] = [{"matcher": "", "hooks": [{"type": "command", "command": f"mib hook session-end --agent {agent}"}]}]
+
+    settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    console.print(f"[green]MIB hooks installed in[/green] {settings_path}")
+
+
+def _install_copilot(agent: str):
+    instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
+    instructions_path.parent.mkdir(exist_ok=True)
+
+    m = _get_mib(agent)
+    context = m.inject_context()
+    instructions_path.write_text(
+        f"<!-- MIB DNA — auto-updated by mib hook session-end -->\n{context}\n",
+        encoding="utf-8",
+    )
+    console.print(f"[green]MIB context written to[/green] {instructions_path}")
+
+
+# ── upgrade ──────────────────────────────────────────────────────────────────
+
+@main.command()
+def upgrade():
+    """Upgrade MIB to the latest version."""
+    import subprocess
+    import importlib.metadata
+
+    current = importlib.metadata.version("mib-neuralyzer")
+    console.print(f"[dim]Current version: {current}[/dim]")
+
+    # Detect installation source from direct_url.json
+    source = _detect_install_source()
+
+    if source == "pypi":
+        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "mib-neuralyzer", "-q"]
+        label = "PyPI"
+    elif source and source.startswith("git+"):
+        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", source, "-q"]
+        label = "GitHub"
+    else:
+        # Fallback: try PyPI, it will no-op if already latest
+        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "mib-neuralyzer", "-q"]
+        label = "PyPI (fallback)"
+
+    console.print(f"[dim]Upgrading from {label}...[/dim]")
+    result = subprocess.run(cmd, capture_output=True, text=True)
+
+    if result.returncode != 0:
+        console.print(f"[red]Upgrade failed:[/red]\n{result.stderr.strip()}")
+        console.print(
+            "[dim]If MIB is not on PyPI yet, install directly from GitHub:\n"
+            "  pip install --upgrade git+https://github.com/YOUR_USERNAME/mib.git[/dim]"
+        )
+        return
+
+    try:
+        new_version = importlib.metadata.version("mib-neuralyzer")
+    except Exception:
+        new_version = "unknown"
+
+    if new_version == current:
+        console.print(f"[green]Already up to date[/green] ({current})")
+    else:
+        console.print(f"[green]✓[/green] Upgraded {current} → {new_version}")
+
+
+def _detect_install_source() -> str | None:
+    """
+    Read direct_url.json (PEP 610) to detect where the package was installed from.
+    Returns 'pypi', a 'git+https://...' URL, or None.
+    """
+    import importlib.metadata, json as _json
+    try:
+        dist = importlib.metadata.distribution("mib-neuralyzer")
+        direct_url_file = dist.read_text("direct_url.json")
+        if not direct_url_file:
+            return "pypi"
+        data = _json.loads(direct_url_file)
+        url = data.get("url", "")
+        vcs = data.get("vcs_info", {})
+        if vcs:
+            vcs_type = vcs.get("vcs", "git")
+            return f"{vcs_type}+{url}"
+        return "pypi"
+    except Exception:
+        return None
+
+
+# ── serve (MCP) ───────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+@click.option("--port", default=None, type=int)
+def serve(agent: str, port: Optional[int]):
+    """Start MIB as an MCP server."""
+    try:
+        from mib.mcp_server import run_mcp_server
+        run_mcp_server(agent=agent, port=port)
+    except ImportError:
+        console.print("[red]MCP server requires: pip install mib-neuralyzer[mcp][/red]")
+        sys.exit(1)

@@ -1,0 +1,776 @@
+"""
+MemoryStore — persistence layer for the DNA YAML files.
+
+All reads/writes go through here. The rest of MIB is pure logic.
+This is the only module that touches the filesystem.
+"""
+from __future__ import annotations
+import math
+import uuid
+from datetime import date, timedelta
+from pathlib import Path
+from typing import Optional
+
+import yaml
+
+from mib.core.models import (
+    MemoryEntry, ArchivedEntry, MemoryType, ArchiveReason,
+    DECAY_RATES, ARCHIVE_TTL, CONFIDENCE_MIN, ConflictResolution, ConflictRef,
+)
+
+# Files per type
+TYPE_FILES: dict[MemoryType, str] = {
+    MemoryType.IDENTITY:    "identity.yaml",
+    MemoryType.VALUE:       "values.yaml",
+    MemoryType.CONSTRAINT:  "constraints.yaml",
+    MemoryType.PATTERN:     "patterns.yaml",
+    MemoryType.FACT:        "facts.yaml",
+    MemoryType.KNOWLEDGE:   "knowledge.yaml",
+    MemoryType.PREFERENCE:  "preferences.yaml",
+    MemoryType.GOAL:        "goals.yaml",
+}
+
+TELEMETRY_DIR = "telemetry"
+ARCHIVE_DIR = "archive"
+
+
+class MemoryStore:
+    """
+    Reads and writes typed YAML files for a single agent's DNA.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.path.mkdir(parents=True, exist_ok=True)
+        (self.path / ARCHIVE_DIR).mkdir(exist_ok=True)
+        (self.path / TELEMETRY_DIR).mkdir(exist_ok=True)
+
+    # ── Read ──────────────────────────────────────────────────────────────────
+
+    def all_active(self) -> list[MemoryEntry]:
+        entries = []
+        for mem_type, filename in TYPE_FILES.items():
+            filepath = self.path / filename
+            if not filepath.exists():
+                continue
+            raw = yaml.safe_load(filepath.read_text(encoding="utf-8")) or []
+            for item in raw:
+                try:
+                    entries.append(MemoryEntry(**item))
+                except Exception:
+                    continue
+        return entries
+
+    def get(self, entry_id: str) -> Optional[MemoryEntry]:
+        for e in self.all_active():
+            if e.id == entry_id:
+                return e
+        return None
+
+    def by_type(self, mem_type: MemoryType) -> list[MemoryEntry]:
+        filepath = self.path / TYPE_FILES[mem_type]
+        if not filepath.exists():
+            return []
+        raw = yaml.safe_load(filepath.read_text(encoding="utf-8")) or []
+        return [MemoryEntry(**item) for item in raw]
+
+    # ── Write ─────────────────────────────────────────────────────────────────
+
+    def save_entries(self, mem_type: MemoryType, entries: list[MemoryEntry]) -> None:
+        filepath = self.path / TYPE_FILES[mem_type]
+        data = [e.model_dump(mode="json") for e in entries]
+        filepath.write_text(yaml.dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def archive_entry(self, entry: MemoryEntry, reason: ArchiveReason) -> None:
+        today = date.today()
+        ttl = ARCHIVE_TTL[entry.type]
+        expires = (today + timedelta(days=ttl)) if ttl else None
+
+        archived = ArchivedEntry(
+            id=f"arch-{uuid.uuid4().hex[:8]}",
+            original_id=entry.id,
+            type=entry.type,
+            content=entry.content,
+            archived_at=today,
+            reason=reason,
+            ttl_days=ttl,
+            expires_at=expires,
+            recall_triggers=self._extract_triggers(entry.content),
+            shadow_hold=entry.shadow_hold,
+            original_entry=entry,
+        )
+        archive_file = self.path / ARCHIVE_DIR / f"{today.strftime('%Y-%m')}.yaml"
+        existing = yaml.safe_load(archive_file.read_text(encoding="utf-8")) if archive_file.exists() else []
+        existing = existing or []
+        existing.append(archived.model_dump(mode="json"))
+        archive_file.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+        # Remove from active
+        current = self.by_type(entry.type)
+        updated = [e for e in current if e.id != entry.id]
+        self.save_entries(entry.type, updated)
+
+        # Clean up stale conflict refs pointing to the now-archived entry
+        self._remove_conflict_refs(entry.id)
+
+    def promote_entry(self, entry: MemoryEntry, to_type: MemoryType) -> None:
+        # Remove from current type
+        current = self.by_type(entry.type)
+        updated = [e for e in current if e.id != entry.id]
+        self.save_entries(entry.type, updated)
+
+        # Add to new type
+        entry.type = to_type
+        entry.promotion_level_since = 0
+        target = self.by_type(to_type)
+        target.append(entry)
+        self.save_entries(to_type, target)
+
+    def mark_shadow_hold(self, entry_id: str) -> None:
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            for e in entries:
+                if e.id == entry_id:
+                    e.shadow_hold = True
+                    self.save_entries(mem_type, entries)
+                    return
+
+    def protect_entry(self, entry_id: str, protected_by: str, reason: str, since: date) -> None:
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            for e in entries:
+                if e.id == entry_id:
+                    e.protected = True
+                    e.protected_by = protected_by
+                    e.protected_reason = reason
+                    e.protected_since = since
+                    self.save_entries(mem_type, entries)
+                    return
+
+    # ── Decay ─────────────────────────────────────────────────────────────────
+
+    def apply_decay(self) -> None:
+        """Apply exponential decay to all active entries based on days since last reinforcement."""
+        today = date.today()
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            lam = DECAY_RATES[mem_type]
+            if lam == 0:
+                continue
+            for e in entries:
+                delta_days = (today - e.last_reinforced).days
+                e.confidence = max(0.0, e.confidence * math.exp(-lam * delta_days))
+            self.save_entries(mem_type, entries)
+
+    def apply_reinforcements(self, buffer: dict[str, float]) -> None:
+        """Apply buffered reinforcement bonuses from the session."""
+        if not buffer:
+            return
+        today = date.today()
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            changed = False
+            for e in entries:
+                if e.id in buffer:
+                    e.confidence = min(1.0, e.confidence + buffer[e.id])
+                    e.last_reinforced = today
+                    changed = True
+            if changed:
+                self.save_entries(mem_type, entries)
+
+    # ── Conflict sweep ────────────────────────────────────────────────────────
+
+    def conflict_sweep(self) -> None:
+        """
+        Heuristic conflict detection pass across all active entries.
+
+        Two entries conflict when they share a key subject token and make
+        contradictory claims — detected by negation markers or mutually
+        exclusive technology mentions.
+
+        This is intentionally conservative: only flags high-signal cases.
+        False positives here degrade coherence score and block promotions,
+        so it is better to miss a conflict than to invent one.
+        """
+        all_entries = self.all_active()
+        if len(all_entries) < 2:
+            return
+
+        # Group entries by type — cross-type conflicts are rare and noisy
+        by_type: dict[MemoryType, list[MemoryEntry]] = {}
+        for e in all_entries:
+            by_type.setdefault(e.type, []).append(e)
+
+        updated_types: set[MemoryType] = set()
+
+        for mem_type, entries in by_type.items():
+            if len(entries) < 2:
+                continue
+            for i, a in enumerate(entries):
+                for b in entries[i + 1:]:
+                    if _entries_conflict(a, b):
+                        _add_conflict(a, b)
+                        _add_conflict(b, a)
+                        updated_types.add(mem_type)
+
+        for mem_type in updated_types:
+            self.save_entries(mem_type, by_type[mem_type])
+
+    # ── Promotions ────────────────────────────────────────────────────────────
+
+    def evaluate_promotions(self) -> None:
+        """Increment promotion_level_since for all active entries each session."""
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            for e in entries:
+                e.promotion_level_since += 1
+            self.save_entries(mem_type, entries)
+
+    # ── Archive / recall ──────────────────────────────────────────────────────
+
+    def cleanup_expired_archive(self) -> None:
+        today = date.today()
+        archive_dir = self.path / ARCHIVE_DIR
+        for archive_file in archive_dir.glob("*.yaml"):
+            entries = yaml.safe_load(archive_file.read_text(encoding="utf-8")) or []
+            kept = []
+            for item in entries:
+                expires = item.get("expires_at")
+                if expires and date.fromisoformat(str(expires)) < today:
+                    continue  # expired, drop
+                kept.append(item)
+            if len(kept) != len(entries):
+                archive_file.write_text(yaml.dump(kept, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def active_recall(self, topic: str) -> list[ArchivedEntry]:
+        """Keyword match on recall_triggers against topic. Used as fallback."""
+        if not topic:
+            return []
+        topic_words = set(topic.lower().split())
+        recalled = []
+        today = date.today()
+        for archive_file in (self.path / ARCHIVE_DIR).glob("*.yaml"):
+            entries = yaml.safe_load(archive_file.read_text(encoding="utf-8")) or []
+            for item in entries:
+                expires = item.get("expires_at")
+                if expires and date.fromisoformat(str(expires)) < today:
+                    continue
+                triggers = set(t.lower() for t in item.get("recall_triggers", []))
+                if triggers & topic_words:
+                    try:
+                        recalled.append(ArchivedEntry(**item))
+                    except Exception:
+                        continue
+        return recalled[:5]  # cap injections
+
+    def all_archived(self) -> list[ArchivedEntry]:
+        """Return all non-expired archived entries."""
+        today = date.today()
+        result = []
+        for archive_file in (self.path / ARCHIVE_DIR).glob("*.yaml"):
+            entries = yaml.safe_load(archive_file.read_text(encoding="utf-8")) or []
+            for item in entries:
+                expires = item.get("expires_at")
+                if expires and date.fromisoformat(str(expires)) < today:
+                    continue
+                try:
+                    result.append(ArchivedEntry(**item))
+                except Exception:
+                    continue
+        return result
+
+    def archive_count(self) -> int:
+        count = 0
+        for f in (self.path / ARCHIVE_DIR).glob("*.yaml"):
+            entries = yaml.safe_load(f.read_text(encoding="utf-8")) or []
+            count += len(entries)
+        return count
+
+    # ── Context injection ─────────────────────────────────────────────────────
+
+    # Injection order: stable identity first, volatile goals last.
+    # The LLM weights earlier context more heavily — put what matters most first.
+    _INJECTION_ORDER = [
+        MemoryType.IDENTITY,
+        MemoryType.VALUE,
+        MemoryType.CONSTRAINT,
+        MemoryType.PATTERN,
+        MemoryType.FACT,
+        MemoryType.KNOWLEDGE,
+        MemoryType.PREFERENCE,
+        MemoryType.GOAL,
+    ]
+
+    # Max entries per type in the injected context — keeps the DNA lean
+    _INJECTION_CAP: dict[MemoryType, int] = {
+        MemoryType.IDENTITY:    5,
+        MemoryType.VALUE:       4,
+        MemoryType.CONSTRAINT:  6,
+        MemoryType.PATTERN:     6,
+        MemoryType.FACT:        6,
+        MemoryType.KNOWLEDGE:   10,
+        MemoryType.PREFERENCE:  8,
+        MemoryType.GOAL:        4,
+    }
+
+    # Approximate chars per line — used for token budget enforcement
+    _CHARS_PER_LINE = 100
+    # Default soft token budget for the injected DNA (~1500 tokens ≈ 6000 chars)
+    TOKEN_BUDGET_CHARS = 6000
+
+    def build_context_injection(self, token_budget_chars: int = TOKEN_BUDGET_CHARS) -> str:
+        """
+        Build the DNA string for context injection at SessionStart.
+
+        Entries are ordered by type hierarchy (identity → goals) and sorted
+        by confidence within each type. A token budget cap prevents the DNA
+        from bloating the context window. Confidence is included so the LLM
+        can calibrate how much weight to give each entry.
+        """
+        lines = ["<MIB_DNA>"]
+        chars_used = len("<MIB_DNA>\n</MIB_DNA>")
+
+        for mem_type in self._INJECTION_ORDER:
+            entries = [e for e in self.by_type(mem_type) if e.confidence >= CONFIDENCE_MIN[mem_type]]
+            if not entries:
+                continue
+            entries_sorted = sorted(entries, key=lambda x: -x.confidence)[:self._INJECTION_CAP[mem_type]]
+
+            section_lines = [f"\n[{mem_type.value.upper()}]"]
+            for e in entries_sorted:
+                sessions_label = f", {e.promotion_level_since}s" if e.promotion_level_since > 0 else ""
+                line = f"  - {e.content}  (conf:{e.confidence:.2f}{sessions_label})"
+                section_lines.append(line)
+
+            section_chars = sum(len(l) + 1 for l in section_lines)
+            if chars_used + section_chars > token_budget_chars:
+                break
+
+            lines.extend(section_lines)
+            chars_used += section_chars
+
+        lines.append("\n</MIB_DNA>")
+        return "\n".join(lines)
+
+    def genome_snapshot(self) -> str:
+        """Compact text fingerprint of the active DNA."""
+        lines = []
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            if entries:
+                top = sorted(entries, key=lambda x: -x.confidence)[:5]
+                items = " · ".join(f'"{e.content}"' for e in top)
+                lines.append(f"[{mem_type.value.upper():<12}] {items}")
+        h = self.compute_health()
+        c = self.compute_coherence()
+        return f"H:{h}  C:{c}\n\n" + "\n".join(lines)
+
+    # ── Telemetry / learn ────────────────────────────────────────────────────
+
+    def load_trigger_weights(self) -> dict:
+        path = self.path / TELEMETRY_DIR / "trigger_weights.yaml"
+        if path.exists():
+            return yaml.safe_load(path.read_text()) or {}
+        return {
+            "growth_velocity": 0.30,
+            "low_confidence_ratio": 0.25,
+            "promotion_staleness": 0.20,
+            "unresolved_conflicts": 0.15,
+            "age_since_last_neuralyzation": 0.10,
+        }
+
+    def save_trigger_weights(self, weights: dict) -> None:
+        path = self.path / TELEMETRY_DIR / "trigger_weights.yaml"
+        path.write_text(yaml.dump(weights), encoding="utf-8")
+
+    def load_decay_rates(self) -> dict:
+        path = self.path / TELEMETRY_DIR / "decay_rates.yaml"
+        if path.exists():
+            return yaml.safe_load(path.read_text()) or {}
+        return {t.value: v for t, v in DECAY_RATES.items()}
+
+    def save_decay_rates(self, rates: dict) -> None:
+        path = self.path / TELEMETRY_DIR / "decay_rates.yaml"
+        path.write_text(yaml.dump(rates), encoding="utf-8")
+
+    def load_archival_thresholds(self) -> dict:
+        path = self.path / TELEMETRY_DIR / "archival_thresholds.yaml"
+        if path.exists():
+            return yaml.safe_load(path.read_text()) or {}
+        return {t.value: CONFIDENCE_MIN[t] for t in MemoryType}
+
+    def save_archival_thresholds(self, thresholds: dict) -> None:
+        path = self.path / TELEMETRY_DIR / "archival_thresholds.yaml"
+        path.write_text(yaml.dump(thresholds), encoding="utf-8")
+
+    def append_learn_log(self, adjustments: list[dict]) -> None:
+        path = self.path / TELEMETRY_DIR / "learn_log.yaml"
+        existing = yaml.safe_load(path.read_text()) if path.exists() else []
+        existing = existing or []
+        existing.append({
+            "session": date.today().isoformat(),
+            "adjustments": adjustments,
+        })
+        path.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def append_neuralyzation_marker(self) -> None:
+        """Write a neuralyzation event to the learn log so the age counter resets."""
+        path = self.path / TELEMETRY_DIR / "learn_log.yaml"
+        existing = yaml.safe_load(path.read_text()) if path.exists() else []
+        existing = existing or []
+        existing.append({
+            "session": date.today().isoformat(),
+            "neuralyzation": True,
+        })
+        path.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def append_session_count(self) -> None:
+        """Append the current total active entry count to session_counts.yaml."""
+        path = self.path / TELEMETRY_DIR / "session_counts.yaml"
+        existing = yaml.safe_load(path.read_text()) if path.exists() else []
+        existing = existing or []
+        existing.append(len(self.all_active()))
+        path.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def _total_sessions_logged(self) -> int:
+        """Total number of sessions recorded in the learn log."""
+        path = self.path / TELEMETRY_DIR / "learn_log.yaml"
+        if not path.exists():
+            return 0
+        log = yaml.safe_load(path.read_text()) or []
+        return len(log)
+
+    def sessions_since_last_neuralyzation(self) -> int:
+        """
+        Count log entries after the most recent neuralyzation marker.
+        Returns 99 if no neuralyzation has ever run (signals: very stale).
+        """
+        path = self.path / TELEMETRY_DIR / "learn_log.yaml"
+        if not path.exists():
+            return 99
+        log = yaml.safe_load(path.read_text()) or []
+        # Walk backwards to find the last neuralyzation marker
+        for i in range(len(log) - 1, -1, -1):
+            if log[i].get("neuralyzation"):
+                return len(log) - i - 1
+        return 99
+
+    def growth_velocity(self) -> float:
+        """Moving average of entry delta per session over last 5 sessions."""
+        path = self.path / TELEMETRY_DIR / "session_counts.yaml"
+        if not path.exists():
+            return 0.0
+        counts = yaml.safe_load(path.read_text()) or []
+        if len(counts) < 2:
+            return 0.0
+        recent = counts[-5:]
+        deltas = [recent[i] - recent[i-1] for i in range(1, len(recent))]
+        avg = sum(deltas) / len(deltas)
+        return max(0.0, min(1.0, avg / 20.0))  # normalise to 0-1
+
+    def resolve_shadow_holds(self) -> list[dict]:
+        """
+        Evaluate archived shadow_hold entries whose observation window has elapsed.
+
+        An entry is eligible for resolution when it has been in the archive for
+        at least SHADOW_HOLD_WINDOW sessions. Proxy for "was it referenced": we
+        check whether any currently active entry has the archived entry's ID in
+        its `sources` list (meaning it was used as a source for a new entry).
+
+        Returns list of {id, type, was_referenced: bool} for each resolved entry,
+        and marks them resolved in the archive by clearing shadow_hold.
+        """
+        SHADOW_HOLD_WINDOW = 5  # sessions to wait before evaluating
+
+        sessions_elapsed = self._total_sessions_logged()
+        if sessions_elapsed < SHADOW_HOLD_WINDOW:
+            return []
+
+        # Gather all source IDs referenced by active entries
+        active_sources: set[str] = set()
+        for e in self.all_active():
+            active_sources.update(e.sources)
+
+        outcomes: list[dict] = []
+        archive_dir = self.path / ARCHIVE_DIR
+
+        for archive_file in archive_dir.glob("*.yaml"):
+            raw = yaml.safe_load(archive_file.read_text(encoding="utf-8")) or []
+            changed = False
+            for item in raw:
+                if not item.get("shadow_hold"):
+                    continue
+                original_id = item.get("original_id", item.get("id", ""))
+                was_referenced = original_id in active_sources
+                outcomes.append({
+                    "id": original_id,
+                    "type": item.get("type", ""),
+                    "was_referenced": was_referenced,
+                })
+                item["shadow_hold"] = False  # mark resolved
+                changed = True
+
+            if changed:
+                archive_file.write_text(
+                    yaml.dump(raw, allow_unicode=True, sort_keys=False),
+                    encoding="utf-8",
+                )
+
+        return outcomes
+
+    def recent_archival_stats(self) -> dict:
+        """
+        Return early archival ratio per memory type, based on archive files from
+        the last 5 months (a proxy for the last 5 Neuralyzation windows).
+
+        "Early archival" = an entry was archived within EARLY_ARCHIVE_DAYS of
+        creation, indicating it was created but decayed or conflicted quickly.
+
+        Returns: {type_name: {"early_archive_ratio": float, "total": int}}
+        """
+        EARLY_ARCHIVE_DAYS = 21
+        LOOKBACK_FILES = 5
+
+        archive_dir = self.path / ARCHIVE_DIR
+        archive_files = sorted(archive_dir.glob("*.yaml"), reverse=True)[:LOOKBACK_FILES]
+
+        counts: dict[str, dict] = {}  # type → {early: int, total: int}
+
+        for archive_file in archive_files:
+            raw = yaml.safe_load(archive_file.read_text(encoding="utf-8")) or []
+            for item in raw:
+                type_name = item.get("type", "unknown")
+                archived_at = item.get("archived_at")
+                original = item.get("original_entry") or {}
+                created_at = original.get("created_at") if original else None
+
+                if type_name not in counts:
+                    counts[type_name] = {"early": 0, "total": 0}
+                counts[type_name]["total"] += 1
+
+                if archived_at and created_at:
+                    try:
+                        delta = (
+                            date.fromisoformat(str(archived_at))
+                            - date.fromisoformat(str(created_at))
+                        ).days
+                        if delta <= EARLY_ARCHIVE_DAYS:
+                            counts[type_name]["early"] += 1
+                    except (ValueError, TypeError):
+                        pass
+
+        return {
+            type_name: {
+                "early_archive_ratio": (
+                    c["early"] / c["total"] if c["total"] > 0 else 0.0
+                ),
+                "total": c["total"],
+            }
+            for type_name, c in counts.items()
+        }
+
+    def ingest_events(self, events, llm=None) -> None:
+        """
+        Write new MemoryEntry objects from a list of privacy-cleared Events.
+
+        De-duplication strategy: if the active DNA already contains an entry
+        with the same type AND content (case-insensitive, stripped), we skip
+        the event and instead buffer a reinforcement for the existing entry.
+
+        Events that failed privacy clearing (privacy_cleared=False) are dropped.
+        """
+        from mib.core.models import Event as EventModel
+
+        if not events:
+            return
+
+        today = date.today()
+        # Build a lookup of existing entries per type for fast dedup
+        existing_map: dict[MemoryType, dict[str, MemoryEntry]] = {}
+        for mem_type in MemoryType:
+            existing_map[mem_type] = {
+                e.content.strip().lower(): e
+                for e in self.by_type(mem_type)
+            }
+
+        new_by_type: dict[MemoryType, list[MemoryEntry]] = {t: [] for t in MemoryType}
+        reinforce_buffer: dict[str, float] = {}
+
+        for ev in events:
+            if not ev.privacy_cleared:
+                continue
+
+            mem_type = ev.candidate_type
+            content_key = ev.candidate_content.strip().lower()
+
+            # Exact-key dedup: reinforce the existing entry instead of duplicating
+            if content_key in existing_map[mem_type]:
+                existing = existing_map[mem_type][content_key]
+                reinforce_buffer[existing.id] = reinforce_buffer.get(existing.id, 0.0) + 0.05
+                continue
+
+            entry = MemoryEntry(
+                id=f"{mem_type.value[:3]}-{uuid.uuid4().hex[:6]}",
+                type=mem_type,
+                content=ev.candidate_content,
+                confidence=ev.candidate_confidence,
+                created_at=ev.session_date,
+                last_reinforced=ev.session_date,
+                sources=[ev.event_id],
+            )
+            new_by_type[mem_type].append(entry)
+            # Add to local map so intra-session dedup works too
+            existing_map[mem_type][content_key] = entry
+
+        # Persist new entries, respecting MAX_ACTIVE cap per type
+        from mib.core.models import MAX_ACTIVE
+        for mem_type, new_entries in new_by_type.items():
+            if not new_entries:
+                continue
+            current = self.by_type(mem_type)
+            combined = current + new_entries
+            cap = MAX_ACTIVE[mem_type]
+            if len(combined) > cap:
+                # Keep highest-confidence entries within cap
+                combined = sorted(combined, key=lambda e: -e.confidence)[:cap]
+            self.save_entries(mem_type, combined)
+
+        # Apply intra-session reinforcements for duplicate events
+        if reinforce_buffer:
+            self.apply_reinforcements(reinforce_buffer)
+
+    def session_diff(self) -> dict:
+        path = self.path / TELEMETRY_DIR / "last_diff.yaml"
+        if not path.exists():
+            return {}
+        return yaml.safe_load(path.read_text()) or {}
+
+    def save_session_diff(self, plan: dict) -> None:
+        path = self.path / TELEMETRY_DIR / "last_diff.yaml"
+        path.write_text(yaml.dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def provenance(self, entry_id: str) -> dict:
+        entry = self.get(entry_id)
+        if not entry:
+            return {}
+        return entry.model_dump(mode="json")
+
+    def update_identity_axes(self, axes: dict) -> None:
+        path = self.path / "identity_axes.yaml"
+        path.write_text(yaml.dump(axes, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    def compute_health(self) -> int:
+        from mib.health.scorer import HealthScorer
+        return HealthScorer(self).compute().health_score
+
+    def compute_coherence(self) -> int:
+        from mib.health.scorer import HealthScorer
+        return HealthScorer(self).compute().coherence_score
+
+    # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def _remove_conflict_refs(self, archived_id: str) -> None:
+        """Remove conflict refs pointing to an archived entry from all active entries."""
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            changed = False
+            for e in entries:
+                before = len(e.conflicts_with)
+                e.conflicts_with = [c for c in e.conflicts_with if c.id != archived_id]
+                if len(e.conflicts_with) != before:
+                    changed = True
+            if changed:
+                self.save_entries(mem_type, entries)
+
+    @staticmethod
+    def _extract_triggers(content: str) -> list[str]:
+        """Extract keyword recall triggers from entry content."""
+        stop_words = {"il", "lo", "la", "i", "gli", "le", "un", "una", "di", "a", "da",
+                      "the", "a", "an", "of", "in", "on", "for", "with", "to", "and", "or"}
+        words = [w.strip(".,;:()\"'").lower() for w in content.split()]
+        return [w for w in words if len(w) > 3 and w not in stop_words][:5]
+
+
+# ── Conflict detection helpers (module-level, not bound to store) ─────────────
+
+# Negation markers that flip the meaning of a statement
+_NEGATION_TOKENS = frozenset({
+    "not", "never", "no", "non", "mai", "senza", "without",
+    "don't", "doesn't", "didn't", "cannot", "can't", "won't",
+})
+
+# Tech tokens that are mutually exclusive (e.g. "react" vs "angular")
+_EXCLUSIVE_TECH_GROUPS: list[frozenset[str]] = [
+    frozenset({"react", "angular", "vue", "svelte"}),
+    frozenset({"postgresql", "mysql", "oracle", "mongodb", "sqlite"}),
+    frozenset({"kafka", "rabbitmq", "activemq", "ibm mq", "ibmmq"}),
+    frozenset({"kubernetes", "docker swarm", "nomad"}),
+    frozenset({"spring boot", "quarkus", "micronaut", "dropwizard"}),
+    frozenset({"java", "kotlin", "scala"}).union({"python", "javascript", "typescript", "go", "rust"}),
+]
+
+
+def _tokenise(content: str) -> set[str]:
+    """Lowercase word-boundary tokens, bigrams included."""
+    text = content.lower()
+    words = [w.strip(".,;:()\"'") for w in text.split()]
+    tokens = set(words)
+    # Add bigrams so "ibm mq" matches as a unit
+    for i in range(len(words) - 1):
+        tokens.add(f"{words[i]} {words[i+1]}")
+    return tokens
+
+
+def _subject_overlap(tokens_a: set[str], tokens_b: set[str]) -> bool:
+    """True if the two sets share at least one meaningful noun (> 3 chars, not a stop word)."""
+    stop = {"user", "uses", "using", "project", "system", "always", "prefer", "prefers"}
+    shared = tokens_a & tokens_b
+    return any(t for t in shared if len(t) > 3 and t not in stop)
+
+
+def _entries_conflict(a: MemoryEntry, b: MemoryEntry) -> bool:
+    """
+    Heuristic: return True when a and b likely express contradictory claims.
+
+    Two detection strategies:
+    1. Negation flip — same subject tokens but one contains a negation marker
+    2. Exclusive tech — both entries name technologies from the same exclusive group
+    """
+    # Skip if a conflict between these two is already registered
+    already_flagged = any(c.id == b.id for c in a.conflicts_with)
+    if already_flagged:
+        return False
+
+    tokens_a = _tokenise(a.content)
+    tokens_b = _tokenise(b.content)
+
+    if not _subject_overlap(tokens_a, tokens_b):
+        return False
+
+    # Strategy 1: negation flip
+    a_has_negation = bool(tokens_a & _NEGATION_TOKENS)
+    b_has_negation = bool(tokens_b & _NEGATION_TOKENS)
+    if a_has_negation != b_has_negation:
+        return True
+
+    # Strategy 2: exclusive tech groups
+    for group in _EXCLUSIVE_TECH_GROUPS:
+        a_tech = tokens_a & group
+        b_tech = tokens_b & group
+        if a_tech and b_tech and a_tech != b_tech:
+            return True
+
+    return False
+
+
+def _add_conflict(entry: MemoryEntry, other: MemoryEntry) -> None:
+    """Append a ConflictRef to entry.conflicts_with if not already present."""
+    if any(c.id == other.id for c in entry.conflicts_with):
+        return
+    entry.conflicts_with.append(
+        ConflictRef(
+            id=other.id,
+            content=other.content[:120],
+            conflict_type="heuristic",
+        )
+    )
