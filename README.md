@@ -192,7 +192,7 @@ The gap compounds over time because naive memory grows unboundedly while MIB kee
 | Expected agent corrections (Coherence) | 80% | **64%** (-16%) |
 | DNA size vs naive | baseline | **-60% entries** |
 | Identity resilience vs low-conf contradiction | N/A | **100%** |
-| Token savings at day 180 | baseline | **up to 98%** per session |
+| Token savings at day 180 | baseline | **up to 98%** |
 
 Less infos into context window but better experience. Less contradictions, more coherence, more tokens saved.
 
