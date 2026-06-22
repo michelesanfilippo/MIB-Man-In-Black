@@ -268,17 +268,6 @@ Just `mib setup` do it for you.
 
 ---
 
-## Using both Claude Code and Copilot
-
-```bash
-mib install --hook claude-code --agent user
-mib install --hook copilot     --agent user
-```
-
-Both tools share the same DNA. Claude Code sessions update it; Copilot reads it. The context is identical across both tools.
-
----
-
 ## CLI reference
 
 ```bash
@@ -313,7 +302,7 @@ mib help                         # full command list with categories
 ---
 
 
-## Claude Code — fully automatic
+## Claude Code
 
 When hooks are installed, MIB runs with **zero manual steps**:
 
