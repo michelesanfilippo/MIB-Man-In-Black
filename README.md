@@ -81,7 +81,7 @@ Events → Knowledge → Patterns → Identity
 | **Caveman** | Inside the session | Manages the active context window |
 | **Headroom** | Every API call | Compresses tokens per request |
 | **Ponytail** | Inside the session | Context window compression |
-| **OTHERS..** | ... | ... |
+| **Others** | ... | ... |
 | **MIB** | **Between sessions** | Curates persistent memory, builds identity |
 
 MIB is **orthogonal** to all three. Use them together.
