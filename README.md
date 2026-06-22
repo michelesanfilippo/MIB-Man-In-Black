@@ -195,6 +195,7 @@ The gap compounds over time because naive memory grows unboundedly while MIB kee
 | Token savings at day 180 | baseline | **up to 98%** per session |
 
 Less infos into context window but better experience. Less contradictions, more coherence, more tokens saved.
+
 ---
 
 ## Privacy and data flow
