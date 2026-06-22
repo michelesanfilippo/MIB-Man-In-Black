@@ -68,6 +68,8 @@ Events → Knowledge → Patterns → Identity
           (Identity filters new events)
 ```
 
+MIB gives its best in the long run and performs really good after long sessions.
+
 ---
 
 ## Where it fits
