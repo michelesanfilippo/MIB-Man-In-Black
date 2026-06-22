@@ -20,16 +20,34 @@ console = Console()
 def _build_llm_client():
     """
     Auto-initialize an Anthropic client from the environment.
-    Returns None if the key is not set — MIB runs in local-only mode.
-    All LLM calls stay between this machine and the Anthropic API.
-    No data is sent anywhere else.
+
+    Priority order:
+      1. Bedrock-compatible gateway  — AWS_BEARER_TOKEN_BEDROCK + ANTHROPIC_BEDROCK_BASE_URL
+         (any HTTP endpoint that speaks the Anthropic Messages API, e.g. a corporate proxy)
+      2. Standard Anthropic API      — ANTHROPIC_API_KEY → api.anthropic.com
+
+    Returns None if no credentials are configured — MIB runs in local-only mode.
     """
     import os
+    import anthropic
+
+    # Bedrock-compatible gateway (custom base URL + bearer token)
+    bedrock_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
+    bedrock_base  = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL")
+    if bedrock_token and bedrock_base:
+        try:
+            return anthropic.Anthropic(
+                api_key=bedrock_token,
+                base_url=bedrock_base,
+            )
+        except Exception:
+            return None
+
+    # Standard Anthropic API
     api_key = os.environ.get("ANTHROPIC_API_KEY")
     if not api_key:
         return None
     try:
-        import anthropic
         return anthropic.Anthropic(api_key=api_key)
     except Exception:
         return None
@@ -78,40 +96,69 @@ def setup():
         "(decay, conflict detection, Neuralyzation all work).[/dim]"
     )
 
+    console.print(
+        "[dim]  anthropic       — direct Anthropic API (api.anthropic.com)\n"
+        "  bedrock-gateway — Anthropic-compatible HTTP gateway (corporate proxy, AWS Bedrock wrapper, etc.)\n"
+        "  skip            — local-only mode, no LLM[/dim]"
+    )
     provider = click.prompt(
         "Which AI provider are you using?",
-        type=click.Choice(["anthropic", "bedrock", "copilot", "skip"], case_sensitive=False),
+        type=click.Choice(["anthropic", "bedrock-gateway", "skip"], case_sensitive=False),
         default="skip",
     )
+
+    llm_configured = False
 
     if provider == "anthropic":
         existing_key = os.environ.get("ANTHROPIC_API_KEY", "")
         if existing_key:
             console.print("[green]✓[/green] ANTHROPIC_API_KEY already set in environment.")
+            llm_configured = True
         else:
             api_key = click.prompt(
-                "Anthropic API key",
+                "Anthropic API key (from console.anthropic.com)",
                 default="",
                 hide_input=True,
             )
             if api_key:
                 _write_api_key_to_profile(api_key)
-                console.print("[green]✓[/green] API key saved.")
+                console.print("[green]✓[/green] API key saved to shell profile.")
+                llm_configured = True
             else:
                 console.print("[yellow]![/yellow] No key provided — falling back to local-only mode.")
-    elif provider == "bedrock":
+
+    elif provider == "bedrock-gateway":
         console.print(
-            "[dim]AWS Bedrock mode — MIB will use your AWS credentials from the environment.[/dim]"
+            "[dim]A Bedrock-compatible gateway exposes the Anthropic Messages API\n"
+            "behind a custom URL, authenticated with a bearer token.\n"
+            "Set these two environment variables:[/dim]\n"
+            "  [bold]ANTHROPIC_BEDROCK_BASE_URL[/bold]  — the gateway base URL\n"
+            "  [bold]AWS_BEARER_TOKEN_BEDROCK[/bold]    — your bearer / access token\n"
         )
-        console.print("[green]✓[/green] Bedrock mode — no API key required.")
-    elif provider == "copilot":
-        console.print(
-            "[dim]GitHub Copilot mode — MIB runs in local-only mode.\n"
-            "Context will be injected into Copilot via copilot-instructions.md.[/dim]"
-        )
-        console.print("[green]✓[/green] Copilot mode — no API key required.")
+        existing_base  = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL", "")
+        existing_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
+        if existing_base and existing_token:
+            console.print("[green]✓[/green] Gateway credentials already set in environment.")
+            llm_configured = True
+        else:
+            base_url = click.prompt(
+                "Gateway base URL",
+                default=existing_base or "",
+            )
+            token = click.prompt(
+                "Bearer token",
+                default="",
+                hide_input=True,
+            )
+            if base_url and token:
+                _write_bedrock_gateway_to_profile(base_url, token)
+                console.print("[green]✓[/green] Gateway credentials saved to shell profile.")
+                llm_configured = True
+            else:
+                console.print("[yellow]![/yellow] Incomplete credentials — falling back to local-only mode.")
+
     else:
-        console.print("[yellow]![/yellow] Running in local-only mode. Set ANTHROPIC_API_KEY later to enable LLM features.")
+        console.print("[yellow]![/yellow] Running in local-only mode. Run [bold]mib setup[/bold] again to configure an LLM provider later.")
 
     # ── Step 3: detect project context ───────────────────────────────────────
     cwd = Path.cwd()
@@ -148,33 +195,51 @@ def setup():
     console.print(
         f"\n  [dim]DNA path:  {base}[/dim]\n"
         f"  [dim]Agent:     {agent}[/dim]\n"
-        f"  [dim]LLM mode:  {'enabled' if os.environ.get('ANTHROPIC_API_KEY') else 'local-only'}[/dim]\n"
+        f"  [dim]LLM mode:  {'enabled (' + provider + ')' if llm_configured else 'local-only'}[/dim]\n"
     )
     console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]\n")
 
 
 def _write_api_key_to_profile(api_key: str) -> None:
     """Best-effort: append ANTHROPIC_API_KEY export to shell profile."""
-    import os
     import platform
 
-    line = f'\nexport ANTHROPIC_API_KEY="{api_key}"\n'
+    line    = f'\nexport ANTHROPIC_API_KEY="{api_key}"\n'
     line_ps = f'\n$env:ANTHROPIC_API_KEY = "{api_key}"\n'
+    _append_to_shell_profile(line, line_ps, hint=f'$env:ANTHROPIC_API_KEY = "{api_key[:8]}..."')
+
+
+def _write_bedrock_gateway_to_profile(base_url: str, token: str) -> None:
+    """Best-effort: append Bedrock gateway env vars to shell profile."""
+    import platform
+
+    line = (
+        f'\nexport ANTHROPIC_BEDROCK_BASE_URL="{base_url}"\n'
+        f'export AWS_BEARER_TOKEN_BEDROCK="{token}"\n'
+    )
+    line_ps = (
+        f'\n$env:ANTHROPIC_BEDROCK_BASE_URL = "{base_url}"\n'
+        f'$env:AWS_BEARER_TOKEN_BEDROCK = "{token}"\n'
+    )
+    _append_to_shell_profile(line, line_ps, hint=f'$env:ANTHROPIC_BEDROCK_BASE_URL = "{base_url}"')
+
+
+def _append_to_shell_profile(line_unix: str, line_ps: str, hint: str) -> None:
+    """Write environment variable lines to the appropriate shell profile."""
+    import platform
 
     if platform.system() == "Windows":
-        # PowerShell profile
         ps_profile = Path.home() / "Documents" / "PowerShell" / "Microsoft.PowerShell_profile.ps1"
         try:
             ps_profile.parent.mkdir(parents=True, exist_ok=True)
             with open(ps_profile, "a", encoding="utf-8") as f:
                 f.write(line_ps)
-            console.print(f"[dim]  API key appended to {ps_profile}[/dim]")
+            console.print(f"[dim]  Appended to {ps_profile}[/dim]")
             console.print("[dim]  Restart your terminal or run: . $PROFILE[/dim]")
         except Exception:
-            console.print(f"[yellow]  Could not write to profile. Set manually:[/yellow]")
-            console.print(f'  [dim]$env:ANTHROPIC_API_KEY = "{api_key[:8]}..."[/dim]')
+            console.print("[yellow]  Could not write to profile. Set manually:[/yellow]")
+            console.print(f"  [dim]{hint}[/dim]")
     else:
-        # Bash / Zsh
         candidates = [
             Path.home() / ".zshrc",
             Path.home() / ".bashrc",
@@ -183,12 +248,12 @@ def _write_api_key_to_profile(api_key: str) -> None:
         target = next((p for p in candidates if p.exists()), candidates[0])
         try:
             with open(target, "a", encoding="utf-8") as f:
-                f.write(line)
-            console.print(f"[dim]  API key appended to {target}[/dim]")
+                f.write(line_unix)
+            console.print(f"[dim]  Appended to {target}[/dim]")
             console.print(f"[dim]  Restart your terminal or run: source {target}[/dim]")
         except Exception:
-            console.print(f"[yellow]  Could not write to profile. Set manually:[/yellow]")
-            console.print(f'  [dim]export ANTHROPIC_API_KEY="{api_key[:8]}..."[/dim]')
+            console.print("[yellow]  Could not write to profile. Set manually:[/yellow]")
+            console.print(f"  [dim]{hint}[/dim]")
 
 
 # ── help ─────────────────────────────────────────────────────────────────────
@@ -222,7 +287,6 @@ def help_cmd():
             ("mib hook session-end --agent NAME",   "SessionEnd: full pipeline — decay, promote, learn"),
         ]),
         ("Advanced", [
-            ("mib upgrade",                  "Upgrade MIB to the latest version (auto-detects source)"),
             ("mib serve [--agent NAME]",     "Start MIB as an MCP server (requires mib[mcp])"),
             ("mib status-line [--agent NAME]", "Emit a single status line for custom status bar scripts"),
         ]),
@@ -729,75 +793,6 @@ def _install_copilot(agent: str):
         encoding="utf-8",
     )
     console.print(f"[green]MIB context written to[/green] {instructions_path}")
-
-
-# ── upgrade ──────────────────────────────────────────────────────────────────
-
-@main.command()
-def upgrade():
-    """Upgrade MIB to the latest version."""
-    import subprocess
-    import importlib.metadata
-
-    current = importlib.metadata.version("mib-neuralyzer")
-    console.print(f"[dim]Current version: {current}[/dim]")
-
-    # Detect installation source from direct_url.json
-    source = _detect_install_source()
-
-    if source == "pypi":
-        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "mib-neuralyzer", "-q"]
-        label = "PyPI"
-    elif source and source.startswith("git+"):
-        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", source, "-q"]
-        label = "GitHub"
-    else:
-        # Fallback: try PyPI, it will no-op if already latest
-        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "mib-neuralyzer", "-q"]
-        label = "PyPI (fallback)"
-
-    console.print(f"[dim]Upgrading from {label}...[/dim]")
-    result = subprocess.run(cmd, capture_output=True, text=True)
-
-    if result.returncode != 0:
-        console.print(f"[red]Upgrade failed:[/red]\n{result.stderr.strip()}")
-        console.print(
-            "[dim]If MIB is not on PyPI yet, install directly from GitHub:\n"
-            "  pip install --upgrade git+https://github.com/YOUR_USERNAME/mib.git[/dim]"
-        )
-        return
-
-    try:
-        new_version = importlib.metadata.version("mib-neuralyzer")
-    except Exception:
-        new_version = "unknown"
-
-    if new_version == current:
-        console.print(f"[green]Already up to date[/green] ({current})")
-    else:
-        console.print(f"[green]✓[/green] Upgraded {current} → {new_version}")
-
-
-def _detect_install_source() -> str | None:
-    """
-    Read direct_url.json (PEP 610) to detect where the package was installed from.
-    Returns 'pypi', a 'git+https://...' URL, or None.
-    """
-    import importlib.metadata, json as _json
-    try:
-        dist = importlib.metadata.distribution("mib-neuralyzer")
-        direct_url_file = dist.read_text("direct_url.json")
-        if not direct_url_file:
-            return "pypi"
-        data = _json.loads(direct_url_file)
-        url = data.get("url", "")
-        vcs = data.get("vcs_info", {})
-        if vcs:
-            vcs_type = vcs.get("vcs", "git")
-            return f"{vcs_type}+{url}"
-        return "pypi"
-    except Exception:
-        return None
 
 
 # ── serve (MCP) ───────────────────────────────────────────────────────────────
