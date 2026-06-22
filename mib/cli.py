@@ -74,12 +74,10 @@ def setup():
     console.print("[dim]All data stays local on this machine. No telemetry, no remote storage.[/dim]\n")
 
     # ── Step 1: initialize DNA store ─────────────────────────────────────────
-    console.print(
-        "[dim]Profile name: how MIB identifies your DNA store on this machine.\n"
-        "Use the default [bold]user[/bold] unless you have multiple distinct profiles\n"
-        "(e.g. separate work and personal contexts).[/dim]"
-    )
-    agent = click.prompt("Profile name", default="user")
+    # The default profile is always "user" — shared across Claude Code, Copilot,
+    # and any other AI tool. Custom agent profiles (for autonomous agents with
+    # separate DNA) can be created later with: mib init --agent <name>
+    agent = "user"
     base = Path.home() / ".mib" / "agents" / agent
     base.mkdir(parents=True, exist_ok=True)
     for subdir in ["archive", "telemetry"]:
@@ -200,6 +198,68 @@ def setup():
     console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]\n")
 
 
+def _build_transcript_from_jsonl(session_id: str, cwd: str) -> str:
+    """
+    Reconstruct a Human/Assistant transcript from the Claude Code session JSONL.
+
+    Claude Code stores every session in ~/.claude/projects/<slug>/<session_id>.jsonl.
+    Each line is a JSON object; we pick the ones with role user/assistant and
+    extract the plain-text content, skipping tool calls and thinking blocks.
+    """
+    if not session_id:
+        return ""
+
+    try:
+        # Derive project slug from cwd (Claude Code replaces path separators with -)
+        slug = cwd.replace("\\", "-").replace("/", "-").replace(":", "-").lstrip("-") if cwd else None
+        projects_root = Path.home() / ".claude" / "projects"
+
+        # Find the JSONL: prefer the slug-derived path, fall back to a glob search
+        candidates: list[Path] = []
+        if slug:
+            candidates.append(projects_root / slug / f"{session_id}.jsonl")
+        candidates += sorted(projects_root.rglob(f"{session_id}.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
+
+        jsonl_path = next((p for p in candidates if p.exists()), None)
+        if not jsonl_path:
+            return ""
+
+        turns: list[str] = []
+        for raw in jsonl_path.read_text(encoding="utf-8").splitlines():
+            try:
+                obj = json.loads(raw)
+            except Exception:
+                continue
+
+            msg = obj.get("message", {})
+            role = msg.get("role")
+            if role not in ("user", "assistant"):
+                continue
+
+            content = msg.get("content", "")
+
+            # content may be a plain string or a list of blocks
+            if isinstance(content, str):
+                text = content.strip()
+            elif isinstance(content, list):
+                parts = []
+                for block in content:
+                    if isinstance(block, dict) and block.get("type") == "text":
+                        parts.append(block.get("text", "").strip())
+                text = "\n".join(p for p in parts if p)
+            else:
+                continue
+
+            if text:
+                label = "Human" if role == "user" else "Assistant"
+                turns.append(f"{label}: {text}")
+
+        return "\n\n".join(turns)
+
+    except Exception:
+        return ""
+
+
 def _write_api_key_to_profile(api_key: str) -> None:
     """Best-effort: append ANTHROPIC_API_KEY export to shell profile."""
     import platform
@@ -292,7 +352,7 @@ def help_cmd():
             ("mib hook session-end --agent NAME",   "SessionEnd: full pipeline — decay, promote, learn"),
         ]),
         ("Advanced", [
-            ("mib serve [--agent NAME]",     "Start MIB as an MCP server (requires mib[mcp])"),
+            ("mib serve [--agent NAME]",       "Start MIB as an MCP server — Claude calls tools in-session (requires mib[mcp])"),
             ("mib status-line [--agent NAME]", "Emit a single status line for custom status bar scripts"),
         ]),
     ]
@@ -311,7 +371,14 @@ def help_cmd():
 @main.command()
 @click.option("--agent", default="user", help="Profile name (default: user)")
 def init(agent: str):
-    """Initialize MIB for the current user or agent."""
+    """Initialize MIB DNA store for a profile.
+
+    The default profile [bold]user[/bold] is shared across all AI tools (Claude Code,
+    Copilot, etc.) — this is the recommended setup for personal use.
+
+    Use a custom --agent name only for autonomous agents that need their own
+    isolated DNA (e.g. a planner agent, a reviewer agent).
+    """
     base = Path.home() / ".mib" / "agents" / agent
     base.mkdir(parents=True, exist_ok=True)
     for subdir in ["archive", "telemetry"]:
@@ -320,8 +387,11 @@ def init(agent: str):
     shared = Path.home() / ".mib" / "shared"
     shared.mkdir(parents=True, exist_ok=True)
 
-    console.print(f"[green]MIB initialized for agent:[/green] {agent}")
-    console.print(f"[dim]DNA path: {base}[/dim]")
+    if agent == "user":
+        console.print(f"[green]✓[/green] MIB initialized — DNA at [dim]{base}[/dim]")
+    else:
+        console.print(f"[green]✓[/green] MIB initialized for agent [bold]{agent}[/bold] — DNA at [dim]{base}[/dim]")
+        console.print("[dim]  Tip: use --agent user for personal DNA shared across all AI tools.[/dim]")
 
 
 # ── status ────────────────────────────────────────────────────────────────────
@@ -528,6 +598,16 @@ def hook_stop(agent: str, ids: str):
 def hook_session_end(agent: str, transcript: str):
     """SessionEnd hook — runs full pipeline."""
     try:
+        # Auto-build transcript from the Claude Code session JSONL when not
+        # passed explicitly — Claude Code pipes a JSON payload with sessionId
+        # and cwd via stdin, which lets us locate the right JSONL file.
+        if not transcript:
+            from mib.hooks.claude_code import read_hook_payload
+            payload = read_hook_payload()
+            session_id = payload.get("session_id") or payload.get("sessionId", "")
+            cwd        = payload.get("cwd", "")
+            transcript = _build_transcript_from_jsonl(session_id, cwd)
+
         m = _get_mib(agent)
         report = m.session_end(events=[], session_transcript=transcript)
 
@@ -771,7 +851,8 @@ def install(hook_target: str, agent: str):
         _install_copilot(agent)
 
 
-def _install_claude_code(agent: str):
+def _install_claude_code(agent: str = "user"):
+    import shutil
     settings_path = Path.cwd() / ".claude" / "settings.json"
     settings_path.parent.mkdir(exist_ok=True)
 
@@ -779,12 +860,24 @@ def _install_claude_code(agent: str):
     if settings_path.exists():
         existing = json.loads(settings_path.read_text())
 
+    # Session hooks — omit --agent when using the default "user" profile
     hooks = existing.setdefault("hooks", {})
-    hooks["SessionStart"] = [{"matcher": "", "hooks": [{"type": "command", "command": f"mib hook session-start --agent {agent}"}]}]
-    hooks["SessionEnd"] = [{"matcher": "", "hooks": [{"type": "command", "command": f"mib hook session-end --agent {agent}"}]}]
+    start_cmd = "mib hook session-start" if agent == "user" else f"mib hook session-start --agent {agent}"
+    end_cmd   = "mib hook session-end"   if agent == "user" else f"mib hook session-end --agent {agent}"
+    hooks["SessionStart"] = [{"matcher": "", "hooks": [{"type": "command", "command": start_cmd}]}]
+    hooks["SessionEnd"]   = [{"matcher": "", "hooks": [{"type": "command", "command": end_cmd}]}]
+
+    # MCP server
+    mib_path = shutil.which("mib") or "mib"
+    mcp_servers = existing.setdefault("mcpServers", {})
+    mcp_entry: dict = {"command": mib_path, "args": ["serve"], "env": {}}
+    if agent != "user":
+        mcp_entry["args"] = ["serve", "--agent", agent]
+    mcp_servers["mib"] = mcp_entry
 
     settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-    console.print(f"[green]MIB hooks installed in[/green] {settings_path}")
+    console.print(f"[green]✓[/green] MIB hooks installed in [dim]{settings_path}[/dim]")
+    console.print(f"[green]✓[/green] MIB MCP server registered ([dim]{mib_path} serve[/dim])")
 
 
 def _install_copilot(agent: str):
