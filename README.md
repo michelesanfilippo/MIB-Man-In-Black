@@ -312,6 +312,46 @@ mib help                         # full command list with categories
 
 ---
 
+
+## Claude Code — fully automatic
+
+When hooks are installed, MIB runs with **zero manual steps**:
+
+| Event | What happens |
+|---|---|
+| Session starts | `SessionStart` hook injects DNA into context |
+| Session ends | `SessionEnd` hook reads the session JSONL from `~/.claude/projects/`, reconstructs the transcript automatically, and runs the full pipeline |
+
+No MCP server required. No `--transcript` flag required. The hook finds the transcript on its own.
+
+```bash
+mib install --hook claude-code --agent user
+```
+
+---
+
+## GitHub Copilot
+
+Copilot has no session hooks. MIB integrates via `copilot-instructions.md` (read at every chat start) and a manual end-of-session sync command:
+
+```bash
+# Install once — writes DNA to .github/copilot-instructions.md
+mib install --hook copilot --agent user
+
+# After each chat session — run the pipeline and refresh the context file
+mib copilot-sync --agent user
+
+# With transcript for full event extraction and learning
+mib copilot-sync --transcript "User: ... Assistant: ..."
+
+# Or pipe from a file
+cat session.txt | mib copilot-sync
+```
+
+Both tools share the same DNA. Claude Code sessions update it automatically; Copilot reads it at every chat start.
+
+---
+
 ## DNA structure
 
 ```
