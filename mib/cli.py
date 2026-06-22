@@ -474,9 +474,8 @@ def hook_session_end(agent: str, transcript: str):
         # Write last known scores for status-line polling
         _write_last_report(agent, report)
 
-        console.print(
-            f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]",
-            file=sys.stderr,
+        Console(stderr=True).print(
+            f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]"
         )
     except Exception as exc:
         _log_hook_error("session-end", agent, exc)
