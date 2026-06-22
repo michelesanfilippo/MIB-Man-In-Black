@@ -43,8 +43,8 @@
 [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
-[![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-black.svg)]()
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-red.svg)]()
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-purple.svg)]()
 [![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-compatible-blue.svg)]()
 
 *Agents don't get smarter by remembering more. They get smarter by remembering better.*
@@ -201,6 +201,7 @@ Less infos into context window but better experience. Less contradictions, more 
 ## Privacy and data flow
 
 MIB is **fully local**. No data leaves your machine.
+Added MCP compatibility.
 
 ---
 
