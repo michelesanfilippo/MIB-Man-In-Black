@@ -881,16 +881,25 @@ def _install_claude_code(agent: str = "user"):
 
 
 def _install_copilot(agent: str):
-    instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
-    instructions_path.parent.mkdir(exist_ok=True)
+    settings_path = Path.home() / ".copilot" / "settings.json"
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
 
-    m = _get_mib(agent)
-    context = m.inject_context()
-    instructions_path.write_text(
-        f"<!-- MIB DNA — auto-updated by mib hook session-end -->\n{context}\n",
-        encoding="utf-8",
-    )
-    console.print(f"[green]MIB context written to[/green] {instructions_path}")
+    existing = {}
+    if settings_path.exists():
+        try:
+            existing = json.loads(settings_path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    start_cmd = "mib hook session-start" if agent == "user" else f"mib hook session-start --agent {agent}"
+    end_cmd   = "mib hook session-end"   if agent == "user" else f"mib hook session-end --agent {agent}"
+
+    hooks = existing.setdefault("hooks", {})
+    hooks["SessionStart"] = [{"type": "command", "command": start_cmd, "timeout": 5}]
+    hooks["Stop"]         = [{"type": "command", "command": end_cmd,   "timeout": 8}]
+
+    settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    console.print(f"[green]✓[/green] MIB hooks installed in [dim]{settings_path}[/dim]")
 
 
 # ── copilot-sync ──────────────────────────────────────────────────────────────
