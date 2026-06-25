@@ -97,6 +97,7 @@ class ConflictRef(BaseModel):
 
 
 class MemoryEntry(BaseModel):
+    schema_version: int = 1
     id: str
     type: MemoryType
     content: str

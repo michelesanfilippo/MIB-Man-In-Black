@@ -13,6 +13,7 @@ from mib.identity.inference import IdentityInference
 from mib.health.scorer import HealthScorer
 from mib.learn.mib_learn import MibLearn
 from mib.extraction.extractor import extract_events
+from mib.utils.lock import file_lock
 
 
 class MIB:
@@ -94,7 +95,18 @@ class MIB:
 
         If events is empty but session_transcript is provided, extraction runs
         automatically using the LLM client supplied at init time.
+
+        Protected by a cross-process file lock to prevent concurrent runs from
+        corrupting the DNA YAML files.
         """
+        lock_path = self.base_dir / "agents" / self.agent / ".lock"
+        with file_lock(lock_path, timeout=10.0):
+            return self._session_end_inner(events, session_transcript)
+
+    def _session_end_inner(self, events: list[Event], session_transcript: str = "") -> HealthReport:
+        # 0. Archive housekeeping (also runs at session_start)
+        self.store.cleanup_expired_archive()
+
         # 1. Flush manual reinforcement buffer (from hook stop if used)
         self.store.apply_reinforcements(self._reinforcement_buffer)
         self._reinforcement_buffer.clear()
@@ -138,7 +150,14 @@ class MIB:
         # 11. Record active entry count for growth velocity tracking
         self.store.append_session_count()
 
-        # 12. Return health report
+        # 12. Weekly snapshot (background thread, non-blocking)
+        try:
+            from mib.utils.snapshot import maybe_snapshot_async
+            maybe_snapshot_async(self.store.path)
+        except Exception:
+            pass
+
+        # 13. Return health report
         return self.health.compute()
 
     # ── LLM-powered helpers ───────────────────────────────────────────────────

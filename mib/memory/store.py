@@ -13,6 +13,7 @@ from typing import Optional
 
 import yaml
 
+from mib.utils.atomic import safe_write_text
 from mib.core.models import (
     MemoryEntry, ArchivedEntry, MemoryType, ArchiveReason,
     DECAY_RATES, ARCHIVE_TTL, CONFIDENCE_MIN, ConflictResolution, ConflictRef,
@@ -44,6 +45,12 @@ class MemoryStore:
         self.path.mkdir(parents=True, exist_ok=True)
         (self.path / ARCHIVE_DIR).mkdir(exist_ok=True)
         (self.path / TELEMETRY_DIR).mkdir(exist_ok=True)
+        # Auto-migrate legacy YAML files on first access
+        try:
+            from mib.migrations import migrate_agent_dir
+            migrate_agent_dir(self.path)
+        except Exception:
+            pass
 
     # ── Read ──────────────────────────────────────────────────────────────────
 
@@ -79,7 +86,7 @@ class MemoryStore:
     def save_entries(self, mem_type: MemoryType, entries: list[MemoryEntry]) -> None:
         filepath = self.path / TYPE_FILES[mem_type]
         data = [e.model_dump(mode="json") for e in entries]
-        filepath.write_text(yaml.dump(data, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(filepath, yaml.dump(data, allow_unicode=True, sort_keys=False))
 
     def archive_entry(self, entry: MemoryEntry, reason: ArchiveReason) -> None:
         today = date.today()
@@ -103,7 +110,7 @@ class MemoryStore:
         existing = yaml.safe_load(archive_file.read_text(encoding="utf-8")) if archive_file.exists() else []
         existing = existing or []
         existing.append(archived.model_dump(mode="json"))
-        archive_file.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(archive_file, yaml.dump(existing, allow_unicode=True, sort_keys=False))
 
         # Remove from active
         current = self.by_type(entry.type)
@@ -240,7 +247,7 @@ class MemoryStore:
                     continue  # expired, drop
                 kept.append(item)
             if len(kept) != len(entries):
-                archive_file.write_text(yaml.dump(kept, allow_unicode=True, sort_keys=False), encoding="utf-8")
+                safe_write_text(archive_file, yaml.dump(kept, allow_unicode=True, sort_keys=False))
 
     def active_recall(self, topic: str) -> list[ArchivedEntry]:
         """Keyword match on recall_triggers against topic. Used as fallback."""
@@ -381,7 +388,7 @@ class MemoryStore:
 
     def save_trigger_weights(self, weights: dict) -> None:
         path = self.path / TELEMETRY_DIR / "trigger_weights.yaml"
-        path.write_text(yaml.dump(weights), encoding="utf-8")
+        safe_write_text(path, yaml.dump(weights))
 
     def load_decay_rates(self) -> dict:
         path = self.path / TELEMETRY_DIR / "decay_rates.yaml"
@@ -391,7 +398,7 @@ class MemoryStore:
 
     def save_decay_rates(self, rates: dict) -> None:
         path = self.path / TELEMETRY_DIR / "decay_rates.yaml"
-        path.write_text(yaml.dump(rates), encoding="utf-8")
+        safe_write_text(path, yaml.dump(rates))
 
     def load_archival_thresholds(self) -> dict:
         path = self.path / TELEMETRY_DIR / "archival_thresholds.yaml"
@@ -401,7 +408,7 @@ class MemoryStore:
 
     def save_archival_thresholds(self, thresholds: dict) -> None:
         path = self.path / TELEMETRY_DIR / "archival_thresholds.yaml"
-        path.write_text(yaml.dump(thresholds), encoding="utf-8")
+        safe_write_text(path, yaml.dump(thresholds))
 
     def append_learn_log(self, adjustments: list[dict]) -> None:
         path = self.path / TELEMETRY_DIR / "learn_log.yaml"
@@ -411,7 +418,7 @@ class MemoryStore:
             "session": date.today().isoformat(),
             "adjustments": adjustments,
         })
-        path.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(path, yaml.dump(existing, allow_unicode=True, sort_keys=False))
 
     def append_neuralyzation_marker(self) -> None:
         """Write a neuralyzation event to the learn log so the age counter resets."""
@@ -422,7 +429,7 @@ class MemoryStore:
             "session": date.today().isoformat(),
             "neuralyzation": True,
         })
-        path.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(path, yaml.dump(existing, allow_unicode=True, sort_keys=False))
 
     def append_session_count(self) -> None:
         """Append the current total active entry count to session_counts.yaml."""
@@ -430,7 +437,7 @@ class MemoryStore:
         existing = yaml.safe_load(path.read_text()) if path.exists() else []
         existing = existing or []
         existing.append(len(self.all_active()))
-        path.write_text(yaml.dump(existing, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(path, yaml.dump(existing, allow_unicode=True, sort_keys=False))
 
     def _total_sessions_logged(self) -> int:
         """Total number of sessions recorded in the learn log."""
@@ -511,10 +518,7 @@ class MemoryStore:
                 changed = True
 
             if changed:
-                archive_file.write_text(
-                    yaml.dump(raw, allow_unicode=True, sort_keys=False),
-                    encoding="utf-8",
-                )
+                safe_write_text(archive_file, yaml.dump(raw, allow_unicode=True, sort_keys=False))
 
         return outcomes
 
@@ -647,7 +651,7 @@ class MemoryStore:
 
     def save_session_diff(self, plan: dict) -> None:
         path = self.path / TELEMETRY_DIR / "last_diff.yaml"
-        path.write_text(yaml.dump(plan, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(path, yaml.dump(plan, allow_unicode=True, sort_keys=False))
 
     def provenance(self, entry_id: str) -> dict:
         entry = self.get(entry_id)
@@ -657,7 +661,7 @@ class MemoryStore:
 
     def update_identity_axes(self, axes: dict) -> None:
         path = self.path / "identity_axes.yaml"
-        path.write_text(yaml.dump(axes, allow_unicode=True, sort_keys=False), encoding="utf-8")
+        safe_write_text(path, yaml.dump(axes, allow_unicode=True, sort_keys=False))
 
     def compute_health(self) -> int:
         from mib.health.scorer import HealthScorer
