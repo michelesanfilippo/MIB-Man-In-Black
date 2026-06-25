@@ -105,6 +105,7 @@ class MemoryEntry(BaseModel):
     created_at: date
     last_reinforced: date
     promotion_level_since: int = 0      # sessions at current level
+    ingested_session: Optional[int] = None  # session count when entry was created; None = legacy
     protected: bool = False
     protected_by: Optional[str] = None  # "user" | "mib_auto"
     protected_since: Optional[date] = None
