@@ -168,20 +168,22 @@ Every 10th archival decision is held as `shadow_hold`. After 5 sessions, MIB che
 
 ## Token savings
 
-Measured against naive append-only memory (all entries injected flat, no curation):
+**Gross injection savings** (context tokens at SessionStart):
 
-| Horizon | Tokens/session (naive) | Tokens/session (MIB) | Saved |
-|---|---|---|---|
-| Single session | 1,492 | 338 | **77%** |
-| Session 10 | 3,042 | 348 | **88%** |
-| Day 30 | 3,370 | 344 | **90%** |
-| Day 90 | 10,120 | 344 | **97%** |
-| Day 180 | 20,306 | 346 | **98%** |
-| **Cumulative (180 sessions, 6 months)** | — | — | **96.6%** |
+| Horizon | Naive inject/session | MIB inject/session | MIB overhead/session¹ | Net saving/session |
+|---|---|---|---|---|
+| Single session | 1,492 | 338 | ~800 | ~354 (**24%**) |
+| Session 10 | 3,042 | 348 | ~800 | ~1,894 (**62%**) |
+| Day 30 | 3,370 | 344 | ~800 | ~2,226 (**66%**) |
+| Day 90 | 10,120 | 344 | ~800 | ~8,976 (**89%**) |
+| Day 180 | 20,306 | 346 | ~800 | ~19,160 (**94%**) |
 
-The gap compounds over time because naive memory grows unboundedly while MIB keeps DNA at a stable size via decay and Neuralyzation.
+The gap compounds over time because naive memory grows unboundedly while MIB keeps DNA at a stable size.
 
-> Run `python benchmarks/mib_report.py` to reproduce on your machine.
+> ¹ MIB overhead = Haiku LLM calls during `session_end` (extraction, privacy filter, auto-reinforce, identity inference). Measured with `TokenCountingLLM` wrapper; ~800 tokens/session average on a typical transcript. Break-even: ~3 sessions.
+>
+> Token model: 1 token = 4 chars. Naive baseline = flat append-only dump, no ordering, no curation.  
+> Run `pytest benchmarks/bench_token_savings.py -v -s` to reproduce on your machine.
 
 ---
 
@@ -194,16 +196,9 @@ The gap compounds over time because naive memory grows unboundedly while MIB kee
 | Expected agent corrections (Coherence) | 80% | **64%** (-16%) |
 | DNA size vs naive | baseline | **-60% entries** |
 | Identity resilience vs low-conf contradiction | N/A | **100%** |
-| Token savings at day 180 | baseline | **up to 98%** |
+| Token savings at day 180 | baseline | **up to 94%** |
 
 Less infos into context window but better experience. Less contradictions, more coherence, more tokens saved.
-
----
-
-## Privacy and data flow
-
-MIB is **fully local**. No data leaves your machine.
-Added MCP compatibility.
 
 ---
 
