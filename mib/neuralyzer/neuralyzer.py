@@ -180,13 +180,27 @@ class Neuralyzer:
         has_conflicts = any(c.resolution == "pending" for c in entry.conflicts_with)
         return not has_conflicts
 
+    _SHADOW_HOLD_RATE = 0.10  # target ~10% of archive decisions
+
     def _apply_shadow_hold(
         self, archive_list: list[tuple[MemoryEntry, ArchiveReason]]
     ) -> list[tuple[MemoryEntry, ArchiveReason]]:
-        """Mark ~10% of archive decisions as shadow_hold for the control arm."""
+        """
+        Mark ~10% of archive decisions as shadow_hold for the control arm.
+
+        Uses a seeded RNG (seed = total sessions logged) so each Neuralyzation
+        run is reproducible.  The seed is persisted to telemetry so it can be
+        audited or replayed.
+        """
+        import random
+
+        seed = self.store._total_sessions_logged()
+        rng = random.Random(seed)
+        self.store.append_shadow_seed(seed)
+
         result = []
-        for i, (entry, reason) in enumerate(archive_list):
-            if i % 10 == 9:  # every 10th entry
+        for entry, reason in archive_list:
+            if rng.random() < self._SHADOW_HOLD_RATE:
                 entry.shadow_hold = True
             result.append((entry, reason))
         return result
