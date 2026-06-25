@@ -192,7 +192,7 @@ The gap compounds over time because naive memory grows unboundedly while MIB kee
 | Metric | Without MIB | With MIB |
 |---|---|---|
 | Truth accuracy | **up to 80%** | **100%** |
-| Contradiction rate | NA | **-20%** contradictions |
+| Contradiction rate | N/A | **-20%** contradictions |
 | Expected agent corrections (Coherence) | 80% | **64%** (-16%) |
 | DNA size vs naive | baseline | **-60% entries** |
 | Identity resilience vs low-conf contradiction | N/A | **100%** |
