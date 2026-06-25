@@ -20,27 +20,32 @@ console = Console()
 
 def _build_llm_client():
     """
-    Auto-initialize an Anthropic client from the environment.
+    Auto-initialize an LLM client from ~/.mib/config.yaml or environment variables.
 
     Priority order:
-      1. Bedrock-compatible gateway  — AWS_BEARER_TOKEN_BEDROCK + ANTHROPIC_BEDROCK_BASE_URL
-         (any HTTP endpoint that speaks the Anthropic Messages API, e.g. a corporate proxy)
-      2. Standard Anthropic API      — ANTHROPIC_API_KEY → api.anthropic.com
-
-    Returns None if no credentials are configured — MIB runs in local-only mode.
+      1. ~/.mib/config.yaml provider field
+      2. Bedrock env vars  — AWS_BEARER_TOKEN_BEDROCK + ANTHROPIC_BEDROCK_BASE_URL
+      3. Standard Anthropic API — ANTHROPIC_API_KEY
+      4. None (local-only mode)
     """
     import os
+    from mib.config import load_config
+
+    cfg = load_config()
+
+    # Ollama — fully local, no cloud
+    if cfg.provider == "ollama":
+        from mib.providers.ollama import OllamaClient
+        return OllamaClient(base_url=cfg.ollama_url, model=cfg.ollama_model)
+
     import anthropic
 
     # Bedrock-compatible gateway (custom base URL + bearer token)
     bedrock_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
-    bedrock_base  = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL")
+    bedrock_base  = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL") or cfg.base_url
     if bedrock_token and bedrock_base:
         try:
-            return anthropic.Anthropic(
-                api_key=bedrock_token,
-                base_url=bedrock_base,
-            )
+            return anthropic.Anthropic(api_key=bedrock_token, base_url=bedrock_base)
         except Exception:
             return None
 
@@ -62,6 +67,56 @@ def _get_mib(agent: str = "user") -> MIB:
 @click.version_option(package_name="mib-neuralyzer")
 def main():
     """MIB — Memory curation and identity inference for AI agents."""
+
+
+# ── config ────────────────────────────────────────────────────────────────────
+
+@main.group("config")
+def config_group():
+    """Read and write MIB configuration (~/.mib/config.yaml)."""
+
+
+@config_group.command("get")
+@click.argument("key")
+def config_get(key: str):
+    """Get a config value. Example: mib config get model"""
+    from mib.config import load_config
+    cfg = load_config()
+    val = cfg.model_dump().get(key)
+    if val is None:
+        console.print(f"[red]Unknown key: {key}[/red]")
+        raise SystemExit(1)
+    console.print(str(val))
+
+
+@config_group.command("set")
+@click.argument("key")
+@click.argument("value")
+def config_set(key: str, value: str):
+    """Set a config value. Example: mib config set model claude-haiku-4-5-20251001"""
+    from mib.config import load_config, save_config, reload_config, MibConfig
+    cfg = load_config()
+    data = cfg.model_dump()
+    if key not in data:
+        console.print(f"[red]Unknown key: {key}[/red]")
+        console.print(f"[dim]Valid keys: {', '.join(data)}[/dim]")
+        raise SystemExit(1)
+    data[key] = value
+    new_cfg = MibConfig(**data)
+    save_config(new_cfg)
+    reload_config()
+    console.print(f"[green]✓[/green] {key} = {value}")
+
+
+@config_group.command("path")
+def config_path():
+    """Show the config file path."""
+    from mib.config import _CONFIG_PATH
+    console.print(str(_CONFIG_PATH))
+    if _CONFIG_PATH.exists():
+        console.print(f"[dim]{_CONFIG_PATH.read_text(encoding='utf-8')}[/dim]")
+    else:
+        console.print("[dim]File does not exist yet — defaults are used.[/dim]")
 
 
 # ── setup ─────────────────────────────────────────────────────────────────────
@@ -98,11 +153,12 @@ def setup():
     console.print(
         "[dim]  anthropic       — direct Anthropic API (api.anthropic.com)\n"
         "  bedrock-gateway — Anthropic-compatible HTTP gateway (corporate proxy, AWS Bedrock wrapper, etc.)\n"
+        "  ollama          — local Ollama instance (fully private, no data leaves your machine)\n"
         "  skip            — local-only mode, no LLM[/dim]"
     )
     provider = click.prompt(
         "Which AI provider are you using?",
-        type=click.Choice(["anthropic", "bedrock-gateway", "skip"], case_sensitive=False),
+        type=click.Choice(["anthropic", "bedrock-gateway", "ollama", "skip"], case_sensitive=False),
         default="skip",
     )
 
@@ -155,6 +211,21 @@ def setup():
                 llm_configured = True
             else:
                 console.print("[yellow]![/yellow] Incomplete credentials — falling back to local-only mode.")
+
+    elif provider == "ollama":
+        from mib.providers.ollama import OllamaClient
+        from mib.config import MibConfig, save_config, reload_config
+        ollama_url   = click.prompt("Ollama base URL", default="http://localhost:11434")
+        ollama_model = click.prompt("Ollama model", default="llama3.1:8b")
+        client = OllamaClient(base_url=ollama_url, model=ollama_model)
+        if client.is_available():
+            console.print(f"[green]✓[/green] Ollama reachable at {ollama_url}")
+        else:
+            console.print(f"[yellow]![/yellow] Ollama not reachable at {ollama_url} — continuing anyway.")
+        cfg = MibConfig(provider="ollama", ollama_url=ollama_url, ollama_model=ollama_model, model=ollama_model)
+        save_config(cfg)
+        reload_config()
+        llm_configured = True
 
     else:
         console.print("[yellow]![/yellow] Running in local-only mode. Run [bold]mib setup[/bold] again to configure an LLM provider later.")
