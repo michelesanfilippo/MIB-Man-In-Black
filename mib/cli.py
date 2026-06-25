@@ -597,18 +597,31 @@ def neuralyze(agent: str, explain: bool):
                             border_style="green"))
 
 
+_NEURALYZE_ACTION_KEYS = ("archive", "promote", "consolidate", "protect")
+
 def _format_neuralyze_preview(result: dict) -> str:
     lines = []
-    for action, entries in result.items():
+    for action in _NEURALYZE_ACTION_KEYS:
+        entries = result.get(action, [])
         if not entries:
             continue
         lines.append(f"[bold]{action.upper()}  ({len(entries)})[/bold]")
         for e in entries:
-            lines.append(f"  · {e.get('id','?')}  {e.get('type','?')}  \"{e.get('content','?')}\"  [{e.get('reason','')}]")
+            if not isinstance(e, dict):
+                continue
+            reason = e.get("reason") or e.get("to_type") or ""
+            lines.append(
+                f"  · {e.get('id','?')}  [{e.get('type','?')}]"
+                f"  \"{e.get('content','?')}\"  {reason}"
+            )
         lines.append("")
     if "health_delta" in result:
-        lines.append(f"Health: {result['health_before']} → {result['health_after']}  |  "
-                     f"Coherence: {result['coherence_before']} → {result['coherence_after']}")
+        h_delta = result["health_delta"]
+        delta_str = f" ({'+' if h_delta >= 0 else ''}{h_delta})" if h_delta != 0 else ""
+        lines.append(
+            f"Health: {result['health_before']} -> {result['health_after']}{delta_str}  |  "
+            f"Coherence: {result['coherence_before']} -> {result['coherence_after']}"
+        )
     return "\n".join(lines) if lines else "Nothing to do."
 
 
@@ -647,8 +660,8 @@ def diff(agent: str):
 
     console.print(table)
     if "health_delta" in d:
-        console.print(f"\nHealth: {d['health_before']} → {d['health_after']}  "
-                      f"Coherence: {d['coherence_before']} → {d['coherence_after']}")
+        console.print(f"\nHealth: {d['health_before']} -> {d['health_after']}  "
+                      f"Coherence: {d['coherence_before']} -> {d['coherence_after']}")
 
 
 # ── why ───────────────────────────────────────────────────────────────────────
