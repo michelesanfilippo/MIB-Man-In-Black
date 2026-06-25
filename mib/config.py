@@ -31,6 +31,8 @@ class MibConfig(BaseModel):
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "llama3.1:8b"
     max_tokens_per_call: int = 1200
+    inject_identity_axes: bool = False   # wire identity_axes.yaml into context injection
+    conflict_strategy: Literal["heuristic", "embedding"] = "heuristic"
 
 
 _cached: Optional[MibConfig] = None

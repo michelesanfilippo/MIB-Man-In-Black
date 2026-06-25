@@ -14,6 +14,8 @@ from typing import Optional
 import yaml
 
 from mib.utils.atomic import safe_write_text
+from mib.config import load_config as _load_config
+from mib.conflict.detector import get_detector
 from mib.core.models import (
     MemoryEntry, ArchivedEntry, MemoryType, ArchiveReason,
     DECAY_RATES, ARCHIVE_TTL, CONFIDENCE_MIN, ConflictResolution, ConflictRef,
@@ -242,12 +244,15 @@ class MemoryStore:
 
         updated_types: set[MemoryType] = set()
 
+        # Use the configured detector (heuristic or embedding-based)
+        detector = get_detector()
+
         for mem_type, entries in by_type.items():
             if len(entries) < 2:
                 continue
             for i, a in enumerate(entries):
                 for b in entries[i + 1:]:
-                    if _entries_conflict(a, b):
+                    if detector.conflicts(a, b):
                         _add_conflict(a, b)
                         _add_conflict(b, a)
                         updated_types.add(mem_type)
@@ -258,14 +263,24 @@ class MemoryStore:
     # ── Promotions ────────────────────────────────────────────────────────────
 
     def evaluate_promotions(self) -> None:
-        """Increment promotion_level_since for all active entries each session."""
+        """
+        Increment promotion_level_since for active entries.
+        Entries created in this very session (ingested_session == current count)
+        are skipped — they should start at 0 after their first session_end, not 1.
+        """
+        current_session = self._total_sessions_logged()
         for mem_type in MemoryType:
             entries = self.by_type(mem_type)
             if not entries:
                 continue  # skip write when nothing to update
+            changed = False
             for e in entries:
+                if e.ingested_session is not None and e.ingested_session >= current_session:
+                    continue  # created this session — do not increment yet
                 e.promotion_level_since += 1
-            self.save_entries(mem_type, entries)
+                changed = True
+            if changed:
+                self.save_entries(mem_type, entries)
 
     # ── Archive / recall ──────────────────────────────────────────────────────
 
@@ -367,9 +382,23 @@ class MemoryStore:
         by confidence within each type. A token budget cap prevents the DNA
         from bloating the context window. Confidence is included so the LLM
         can calibrate how much weight to give each entry.
+
+        If config.inject_identity_axes is True, an optional [IDENTITY_AXES]
+        summary block is prepended (behind the token budget cap).
         """
+        cfg = _load_config()
+
         lines = ["<MIB_DNA>"]
         chars_used = len("<MIB_DNA>\n</MIB_DNA>")
+
+        # Optional: inject identity axes summary before entry list
+        if cfg.inject_identity_axes:
+            axes_lines = self._build_identity_axes_section()
+            if axes_lines:
+                axes_chars = sum(len(l) + 1 for l in axes_lines)
+                if chars_used + axes_chars <= token_budget_chars:
+                    lines.extend(axes_lines)
+                    chars_used += axes_chars
 
         for mem_type in self._INJECTION_ORDER:
             entries = [e for e in self.by_type(mem_type) if e.confidence >= CONFIDENCE_MIN[mem_type]]
@@ -392,6 +421,28 @@ class MemoryStore:
 
         lines.append("\n</MIB_DNA>")
         return "\n".join(lines)
+
+    def _build_identity_axes_section(self) -> list[str]:
+        """Build the [IDENTITY_AXES] section from identity_axes.yaml."""
+        axes_path = self.path / "identity_axes.yaml"
+        if not axes_path.exists():
+            return []
+        try:
+            axes = yaml.safe_load(axes_path.read_text(encoding="utf-8")) or {}
+        except Exception:
+            return []
+        if not axes:
+            return []
+
+        section = ["\n[IDENTITY_AXES]"]
+        for axis_name, axis_data in axes.items():
+            if not isinstance(axis_data, dict):
+                continue
+            content = axis_data.get("content", "")
+            confidence = axis_data.get("confidence", 0.0)
+            if content and float(confidence) >= 0.4:
+                section.append(f"  - [{axis_name}] {content}  (conf:{float(confidence):.2f})")
+        return section if len(section) > 1 else []
 
     def genome_snapshot(self) -> str:
         """Compact text fingerprint of the active DNA."""
@@ -463,6 +514,14 @@ class MemoryStore:
             "session": date.today().isoformat(),
             "neuralyzation": True,
         })
+        safe_write_text(path, yaml.dump(existing, allow_unicode=True, sort_keys=False))
+
+    def append_shadow_seed(self, seed: int) -> None:
+        """Persist the RNG seed used for shadow_hold sampling (for audit/replay)."""
+        path = self.path / TELEMETRY_DIR / "shadow_seeds.yaml"
+        existing = yaml.safe_load(path.read_text()) if path.exists() else []
+        existing = existing or []
+        existing.append({"session": date.today().isoformat(), "seed": seed})
         safe_write_text(path, yaml.dump(existing, allow_unicode=True, sort_keys=False))
 
     def append_session_count(self) -> None:
@@ -695,6 +754,7 @@ class MemoryStore:
                 created_at=ev.session_date,
                 last_reinforced=ev.session_date,
                 sources=[ev.event_id],
+                ingested_session=self._total_sessions_logged(),
             )
             new_by_type[mem_type].append(entry)
             # Add to local map so intra-session dedup works too
@@ -763,10 +823,22 @@ class MemoryStore:
     @staticmethod
     def _extract_triggers(content: str) -> list[str]:
         """Extract keyword recall triggers from entry content."""
-        stop_words = {"il", "lo", "la", "i", "gli", "le", "un", "una", "di", "a", "da",
-                      "the", "a", "an", "of", "in", "on", "for", "with", "to", "and", "or"}
+        stop_words = {
+            # Italian
+            "il", "lo", "la", "li", "gli", "le", "uno", "una", "un", "di", "a", "da",
+            "con", "per", "tra", "fra", "su", "del", "della", "delle", "degli", "dei",
+            "nel", "nella", "nelle", "negli", "nei",
+            # English
+            "the", "an", "of", "in", "on", "for", "with", "to", "and", "or", "but",
+            "not", "that", "this", "from", "are", "has", "have", "been", "was", "is",
+            # Generic domain noise (match too broadly — exclude as triggers)
+            "user", "uses", "using", "used", "project", "system", "agent", "tool",
+            "code", "file", "like", "also", "both", "each", "more", "some", "than",
+            "when", "which", "who", "its", "over", "then", "into", "only", "their",
+        }
         words = [w.strip(".,;:()\"'").lower() for w in content.split()]
-        return [w for w in words if len(w) > 3 and w not in stop_words][:5]
+        # Cap raised to 8 (was 5); cutoff remains > 3 to keep 4-char tech terms (java, ibmq, etc.)
+        return [w for w in words if len(w) > 3 and w not in stop_words][:8]
 
 
 # ── Conflict detection helpers (module-level, not bound to store) ─────────────
