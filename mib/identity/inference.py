@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from mib.core.models import MemoryType
+from mib.config import get_model as _get_model
 
 if TYPE_CHECKING:
     from mib.memory.store import MemoryStore
@@ -64,7 +65,7 @@ class IdentityInference:
 
         try:
             response = self.llm.messages.create(
-                model="claude-haiku-4-5-20251001",  # cheapest model — classification task
+                model=_get_model(),
                 max_tokens=800,
                 messages=[{"role": "user", "content": prompt}],
             )

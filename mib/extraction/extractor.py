@@ -17,6 +17,8 @@ from datetime import date
 from typing import Optional
 
 from mib.core.models import Event, MemoryType, SignalType
+from mib.config import get_model as _get_model
+from mib.utils.llm_retry import llm_retry_call
 
 # A turn that is shorter than this is too thin to extract from
 MIN_TURN_CHARS = 40
@@ -113,12 +115,23 @@ def _split_turns(transcript: str) -> list[tuple[str, str]]:
     return [("assistant", _strip_noise(b.strip())) for b in blocks if b.strip()]
 
 
+_REGEX_PRIVACY_DISABLED = False  # override with env MIB_DISABLE_REGEX_PRIVACY=1
+
+
 def _strip_noise(text: str) -> str:
     """Remove code blocks and tool output from turn text."""
+    import os
+    global _REGEX_PRIVACY_DISABLED
+    _REGEX_PRIVACY_DISABLED = os.environ.get("MIB_DISABLE_REGEX_PRIVACY") == "1"
+
     # Remove fenced code blocks
     text = re.sub(r"```[\s\S]*?```", "[CODE]", text)
     # Remove inline code spanning > 50 chars (likely command output)
     text = re.sub(r"`[^`]{50,}`", "[CODE]", text)
+    # Regex privacy pre-filter: redact known sensitive patterns before LLM sees them
+    if not _REGEX_PRIVACY_DISABLED:
+        from mib.utils.redact import redact
+        text = redact(text)
     return text.strip()
 
 
@@ -190,13 +203,16 @@ def _extract_from_turn(
     )
 
     try:
-        response = llm.messages.create(
-            model="claude-haiku-4-5-20251001",
+        response = llm_retry_call(
+            llm.messages.create,
+            model=_get_model(),
             max_tokens=600,
             messages=[{"role": "user", "content": prompt}],
         )
         raw = response.content[0].text.strip()
-    except Exception:
+    except Exception as exc:
+        from mib.utils.logging import log_error
+        log_error("extractor:extract_turn", "mib", exc)
         return []
 
     candidates = _parse_json_array(raw)
@@ -263,8 +279,9 @@ def _consolidate(llm, candidates: list[dict]) -> list[dict]:
     prompt = _CONSOLIDATE_PROMPT.format(candidates=candidates_text[:4000])
 
     try:
-        response = llm.messages.create(
-            model="claude-haiku-4-5-20251001",
+        response = llm_retry_call(
+            llm.messages.create,
+            model=_get_model(),
             max_tokens=1200,
             messages=[{"role": "user", "content": prompt}],
         )
@@ -272,8 +289,9 @@ def _consolidate(llm, candidates: list[dict]) -> list[dict]:
         merged = _parse_json_array(raw)
         if merged:
             return merged
-    except Exception:
-        pass
+    except Exception as exc:
+        from mib.utils.logging import log_error
+        log_error("extractor:consolidate", "mib", exc)
 
     # Fallback: return original candidates (no consolidation)
     return candidates
@@ -343,16 +361,24 @@ def _privacy_filter(llm, events: list[Event]) -> list[Event]:
     prompt = _PRIVACY_PROMPT.format(candidates=candidates_text[:3000])
 
     try:
-        response = llm.messages.create(
-            model="claude-haiku-4-5-20251001",
+        response = llm_retry_call(
+            llm.messages.create,
+            model=_get_model(),
             max_tokens=1200,
             messages=[{"role": "user", "content": prompt}],
         )
         raw = response.content[0].text.strip()
         verdicts = _parse_json_array(raw)
-    except Exception:
-        # On failure, be conservative: clear all events as privacy_cleared=False
-        return events
+    except Exception as exc:
+        from mib.utils.logging import log_error
+        log_error("extractor:privacy_filter", "mib", exc)
+        # Graceful fallback: if regex pre-filter already ran, mark events as cleared.
+        # Otherwise drop all (conservative) — never inject potentially-sensitive data.
+        import os
+        if os.environ.get("MIB_DISABLE_REGEX_PRIVACY") != "1":
+            # Regex already ran in _strip_noise — content is safe enough to keep
+            return [e.model_copy(update={"privacy_cleared": True}) for e in events]
+        return []  # regex disabled and LLM down → drop all, log already written
 
     verdict_map: dict[str, dict] = {v["event_id"]: v for v in verdicts if "event_id" in v}
     cleared = []

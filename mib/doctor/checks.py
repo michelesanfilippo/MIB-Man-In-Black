@@ -156,11 +156,8 @@ def check_recent_errors() -> dict:
 
 
 def _get_model() -> str:
-    try:
-        from mib.config import load_config
-        return load_config().model
-    except Exception:
-        return "claude-haiku-4-5-20251001"
+    from mib.config import get_model
+    return get_model()
 
 
 def run_all(agent: str = "user", llm_client=None) -> list[dict]:

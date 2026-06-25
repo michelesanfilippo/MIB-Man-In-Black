@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from mib.core.models import Event, HealthReport, MemoryType
+from mib.config import get_model as _get_model
 from mib.memory.store import MemoryStore
 from mib.trigger.scorer import TriggerScorer
 from mib.neuralyzer.neuralyzer import Neuralyzer
@@ -197,7 +198,7 @@ ARCHIVED ENTRIES:
         prompt = self._SEMANTIC_RECALL_PROMPT.format(topic=topic, entries=entries_text)
         try:
             response = self.llm.messages.create(
-                model="claude-haiku-4-5-20251001",
+                model=_get_model(),
                 max_tokens=200,
                 messages=[{"role": "user", "content": prompt}],
             )
@@ -246,7 +247,7 @@ SESSION TRANSCRIPT (last 3000 chars):
         )
         try:
             response = self.llm.messages.create(
-                model="claude-haiku-4-5-20251001",
+                model=_get_model(),
                 max_tokens=300,
                 messages=[{"role": "user", "content": prompt}],
             )
