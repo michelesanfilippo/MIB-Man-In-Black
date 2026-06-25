@@ -101,7 +101,11 @@ class MIB:
         """
         lock_path = self.base_dir / "agents" / self.agent / ".lock"
         with file_lock(lock_path, timeout=10.0):
-            return self._session_end_inner(events, session_transcript)
+            self.store.begin_session()
+            try:
+                return self._session_end_inner(events, session_transcript)
+            finally:
+                self.store.end_session()
 
     def _session_end_inner(self, events: list[Event], session_transcript: str = "") -> HealthReport:
         # 0. Archive housekeeping (also runs at session_start)

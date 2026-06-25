@@ -65,6 +65,8 @@ class MibLearn:
         self.store = store
         self.trigger = trigger
 
+    RECALIBRATE_EVERY = 30  # sessions between growth_velocity recalibrations
+
     def run(self, session_transcript: str = "") -> dict:
         adjustments = []
 
@@ -79,7 +81,18 @@ class MibLearn:
             self._apply_adjustments(adjustments, consecutive)
             self.store.append_learn_log(adjustments)
 
+        # Periodic recalibration of growth_velocity normaliser
+        self._maybe_recalibrate_growth()
+
         return {"adjustments": adjustments}
+
+    def _maybe_recalibrate_growth(self) -> None:
+        total = self.store._total_sessions_logged()
+        if total > 0 and total % self.RECALIBRATE_EVERY == 0:
+            try:
+                self.store.recalibrate_growth()
+            except Exception:
+                pass
 
     # ── Transcript mining ─────────────────────────────────────────────────────
 

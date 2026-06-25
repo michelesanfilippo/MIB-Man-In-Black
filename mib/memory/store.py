@@ -38,6 +38,15 @@ ARCHIVE_DIR = "archive"
 class MemoryStore:
     """
     Reads and writes typed YAML files for a single agent's DNA.
+
+    Session cache
+    -------------
+    Call `begin_session()` before a multi-step pipeline (e.g. session_end) and
+    `end_session()` after.  Between those two calls `by_type()` and `all_active()`
+    serve results from an in-memory dict, and `save_entries()` updates both disk
+    and the cache.  This cuts the number of YAML reads from O(steps × 8) to 8.
+
+    Outside a session context the store is stateless: every call hits disk.
     """
 
     def __init__(self, path: Path):
@@ -45,6 +54,8 @@ class MemoryStore:
         self.path.mkdir(parents=True, exist_ok=True)
         (self.path / ARCHIVE_DIR).mkdir(exist_ok=True)
         (self.path / TELEMETRY_DIR).mkdir(exist_ok=True)
+        # Per-session in-memory cache — None means "no active session"
+        self._cache: Optional[dict[MemoryType, list[MemoryEntry]]] = None
         # Auto-migrate legacy YAML files on first access
         try:
             from mib.migrations import migrate_agent_dir
@@ -52,20 +63,39 @@ class MemoryStore:
         except Exception:
             pass
 
+    # ── Session cache control ─────────────────────────────────────────────────
+
+    def begin_session(self) -> None:
+        """Pre-load all active entries into memory. Call once before a pipeline."""
+        self._cache = {}
+        for mem_type in MemoryType:
+            self._cache[mem_type] = self._load_type_from_disk(mem_type)
+
+    def end_session(self) -> None:
+        """Discard the in-memory cache. Call after the pipeline completes."""
+        self._cache = None
+
+    def _load_type_from_disk(self, mem_type: MemoryType) -> list[MemoryEntry]:
+        filepath = self.path / TYPE_FILES[mem_type]
+        if not filepath.exists():
+            return []
+        raw = yaml.safe_load(filepath.read_text(encoding="utf-8")) or []
+        result = []
+        for item in raw:
+            try:
+                result.append(MemoryEntry(**item))
+            except Exception:
+                continue
+        return result
+
     # ── Read ──────────────────────────────────────────────────────────────────
 
     def all_active(self) -> list[MemoryEntry]:
+        if self._cache is not None:
+            return [e for entries in self._cache.values() for e in entries]
         entries = []
-        for mem_type, filename in TYPE_FILES.items():
-            filepath = self.path / filename
-            if not filepath.exists():
-                continue
-            raw = yaml.safe_load(filepath.read_text(encoding="utf-8")) or []
-            for item in raw:
-                try:
-                    entries.append(MemoryEntry(**item))
-                except Exception:
-                    continue
+        for mem_type in MemoryType:
+            entries.extend(self._load_type_from_disk(mem_type))
         return entries
 
     def get(self, entry_id: str) -> Optional[MemoryEntry]:
@@ -75,11 +105,10 @@ class MemoryStore:
         return None
 
     def by_type(self, mem_type: MemoryType) -> list[MemoryEntry]:
-        filepath = self.path / TYPE_FILES[mem_type]
-        if not filepath.exists():
-            return []
-        raw = yaml.safe_load(filepath.read_text(encoding="utf-8")) or []
-        return [MemoryEntry(**item) for item in raw]
+        if self._cache is not None:
+            # Return a shallow copy so callers can mutate without corrupting cache
+            return list(self._cache[mem_type])
+        return self._load_type_from_disk(mem_type)
 
     # ── Write ─────────────────────────────────────────────────────────────────
 
@@ -87,6 +116,9 @@ class MemoryStore:
         filepath = self.path / TYPE_FILES[mem_type]
         data = [e.model_dump(mode="json") for e in entries]
         safe_write_text(filepath, yaml.dump(data, allow_unicode=True, sort_keys=False))
+        # Keep cache in sync when a session is active
+        if self._cache is not None:
+            self._cache[mem_type] = list(entries)
 
     def archive_entry(self, entry: MemoryEntry, reason: ArchiveReason) -> None:
         today = date.today()
@@ -229,6 +261,8 @@ class MemoryStore:
         """Increment promotion_level_since for all active entries each session."""
         for mem_type in MemoryType:
             entries = self.by_type(mem_type)
+            if not entries:
+                continue  # skip write when nothing to update
             for e in entries:
                 e.promotion_level_since += 1
             self.save_entries(mem_type, entries)
@@ -463,7 +497,15 @@ class MemoryStore:
         return 99
 
     def growth_velocity(self) -> float:
-        """Moving average of entry delta per session over last 5 sessions."""
+        """
+        Moving average of entry delta per session over last 5 sessions,
+        normalised against a p90 calibration value.
+
+        The calibration value is stored in telemetry/growth_calibration.yaml
+        and is computed from the full history of session deltas.  If no
+        calibration exists, a conservative fallback of 10 entries/session is
+        used (half the old hardcoded 20, more realistic for typical users).
+        """
         path = self.path / TELEMETRY_DIR / "session_counts.yaml"
         if not path.exists():
             return 0.0
@@ -471,9 +513,41 @@ class MemoryStore:
         if len(counts) < 2:
             return 0.0
         recent = counts[-5:]
-        deltas = [recent[i] - recent[i-1] for i in range(1, len(recent))]
+        deltas = [recent[i] - recent[i - 1] for i in range(1, len(recent))]
         avg = sum(deltas) / len(deltas)
-        return max(0.0, min(1.0, avg / 20.0))  # normalise to 0-1
+
+        normaliser = self._load_growth_calibration()
+        return max(0.0, min(1.0, avg / normaliser))
+
+    def _load_growth_calibration(self) -> float:
+        """Return the p90 delta value used to normalise growth_velocity."""
+        cal_path = self.path / TELEMETRY_DIR / "growth_calibration.yaml"
+        if cal_path.exists():
+            try:
+                data = yaml.safe_load(cal_path.read_text()) or {}
+                return float(data.get("p90", 10.0)) or 10.0
+            except Exception:
+                pass
+        return 10.0  # conservative fallback
+
+    def recalibrate_growth(self) -> float:
+        """
+        Recompute the p90 normaliser from the full session_counts history
+        and persist it.  Called automatically by mib_learn every 30 sessions.
+        Returns the new p90 value.
+        """
+        path = self.path / TELEMETRY_DIR / "session_counts.yaml"
+        if not path.exists():
+            return 10.0
+        counts = yaml.safe_load(path.read_text()) or []
+        if len(counts) < 10:
+            return 10.0  # not enough data yet
+        deltas = sorted(abs(counts[i] - counts[i - 1]) for i in range(1, len(counts)))
+        p90_idx = int(len(deltas) * 0.90)
+        p90 = float(deltas[min(p90_idx, len(deltas) - 1)]) or 10.0
+        cal_path = self.path / TELEMETRY_DIR / "growth_calibration.yaml"
+        safe_write_text(cal_path, yaml.dump({"p90": p90}))
+        return p90
 
     def resolve_shadow_holds(self) -> list[dict]:
         """

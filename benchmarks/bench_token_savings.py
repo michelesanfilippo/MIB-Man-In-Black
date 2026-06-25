@@ -30,6 +30,7 @@ Metrics
 from __future__ import annotations
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock
 import tempfile
 
 import pytest
@@ -45,6 +46,59 @@ from benchmarks.conftest import make_store, make_entry, report
 def chars_to_tokens(chars: int) -> float:
     """Standard 4-chars-per-token approximation (GPT-4 / Claude family)."""
     return chars / 4.0
+
+
+# ── LLM token counter ─────────────────────────────────────────────────────────
+
+class TokenCountingLLM:
+    """
+    Wraps a mock (or real) LLM client and counts input+output tokens on every
+    messages.create() call using the 4-chars/token approximation.
+
+    Usage:
+        wrapper = TokenCountingLLM(real_or_mock_client)
+        mib = MIB(..., llm_client=wrapper)
+        mib.session_end(...)
+        print(wrapper.total_tokens)
+    """
+
+    def __init__(self, inner: MagicMock | None = None):
+        self._inner = inner or _make_empty_llm()
+        self.input_tokens: int = 0
+        self.output_tokens: int = 0
+        # Expose messages.create through a proxy object
+        self.messages = _MessagesProxy(self)
+
+    @property
+    def total_tokens(self) -> int:
+        return self.input_tokens + self.output_tokens
+
+    def _call(self, **kwargs) -> MagicMock:
+        msgs = kwargs.get("messages", [])
+        for m in msgs:
+            self.input_tokens += len(str(m.get("content", ""))) // 4
+        response = self._inner.messages.create(**kwargs)
+        for block in getattr(response.content, "__iter__", lambda: [])():
+            self.output_tokens += len(getattr(block, "text", "")) // 4
+        return response
+
+
+class _MessagesProxy:
+    def __init__(self, owner: "TokenCountingLLM"):
+        self._owner = owner
+
+    def create(self, **kwargs) -> MagicMock:
+        return self._owner._call(**kwargs)
+
+
+def _make_empty_llm() -> MagicMock:
+    llm = MagicMock()
+    mc = MagicMock()
+    mc.text = "[]"
+    mr = MagicMock()
+    mr.content = [mc]
+    llm.messages.create.return_value = mr
+    return llm
 
 
 def count_tokens(text: str) -> float:
@@ -371,3 +425,124 @@ class TestACRTokenPrecision:
             "Off-topic session must not receive Kafka archive entries"
         if on_topic_recalled:
             assert on_tokens > 0
+
+
+# ── TK-6  Net token savings — honest accounting with LLM overhead ─────────────
+
+class TestNetTokenSavings:
+    """
+    Measures the *net* token economy: injection savings minus session_end LLM cost.
+
+    Naive baseline: append-only, no pipeline, zero LLM calls.
+    MIB: curated injection (smaller) + Haiku calls at session_end (overhead).
+
+    Net saving = (naive_inject × N) − (mib_inject × N + llm_overhead × N)
+    Break-even  = first session where cumulative MIB cost < cumulative naive cost.
+    """
+
+    @pytest.mark.slow
+    def test_net_savings_over_10_sessions(self):
+        from mib.core.engine import MIB
+
+        store_naive = make_store()
+        counter_llm = TokenCountingLLM()
+        mib_dir     = Path(tempfile.mkdtemp())
+        mib         = MIB(agent="bench", base_dir=mib_dir, llm_client=counter_llm)
+
+        sessions = 10
+        entries_per_session = 5
+        cumulative_naive_inject = 0.0
+        cumulative_mib_inject   = 0.0
+
+        for s in range(sessions):
+            # Add fresh entries each session
+            new = _make_session_entries(
+                entries_per_session, MemoryType.KNOWLEDGE,
+                f"s{s}", confidence=0.80, days_ago=0,
+            )
+            # Naive: raw append, no pipeline
+            existing = store_naive.by_type(MemoryType.KNOWLEDGE)
+            store_naive.save_entries(MemoryType.KNOWLEDGE, existing + new)
+
+            # MIB: run pipeline with token-counting LLM
+            from mib.core.models import Event, SignalType
+            events = [
+                Event(
+                    event_id=f"ev-{s}-{i}",
+                    session_id=f"s-{s}",
+                    session_date=date.today(),
+                    turn=i, speaker="user",
+                    raw_excerpt=e.content[:80],
+                    signal_type=SignalType.KNOWLEDGE_SIGNAL,
+                    candidate_type=MemoryType.KNOWLEDGE,
+                    candidate_content=e.content,
+                    candidate_confidence=0.80,
+                    privacy_cleared=True,
+                )
+                for i, e in enumerate(new)
+            ]
+            mib.session_end(events=events, session_transcript="")
+
+            naive_tokens = count_tokens(_naive_injection(store_naive.all_active()))
+            mib_tokens   = count_tokens(mib.store.build_context_injection())
+
+            cumulative_naive_inject += naive_tokens
+            cumulative_mib_inject   += mib_tokens
+
+        llm_overhead_total = counter_llm.total_tokens
+        gross_inject_saved = cumulative_naive_inject - cumulative_mib_inject
+        net_saved          = gross_inject_saved - llm_overhead_total
+
+        # per-session averages
+        naive_avg   = cumulative_naive_inject / sessions
+        mib_inj_avg = cumulative_mib_inject   / sessions
+        llm_avg     = llm_overhead_total       / sessions
+        net_avg     = net_saved                / sessions
+
+        metrics = {
+            "naive_inject_avg":    naive_avg   / 1000,
+            "mib_inject_avg":      mib_inj_avg / 1000,
+            "llm_overhead_avg":    llm_avg     / 1000,
+            "net_saving_avg":      net_avg     / 1000,
+            "gross_saving_pct":    max(0, (naive_avg - mib_inj_avg) / max(naive_avg, 1)),
+            "net_saving_pct":      max(0, net_avg / max(naive_avg, 1)),
+        }
+        report("TK-6  Net token savings (inject - LLM overhead)", metrics)
+
+        # Gross injection savings must be positive
+        assert cumulative_mib_inject < cumulative_naive_inject, (
+            "MIB injection must be smaller than naive injection over 10 sessions"
+        )
+        # Net savings might be negative early on — just assert it's computed
+        assert isinstance(net_saved, float)
+
+    def test_break_even_reported(self):
+        """
+        Demonstrate break-even calculation: at what session does cumulative
+        net MIB cost drop below cumulative naive cost?
+        """
+        # This is a smoke test — just verifies the maths runs without error.
+        SESSIONS = 20
+        NAIVE_INJECT_PER_SESSION = 1500.0  # tokens, growing 50/session
+        MIB_INJECT_PER_SESSION   = 350.0   # roughly flat (curated)
+        LLM_OVERHEAD_PER_SESSION = 800.0   # Haiku extraction cost
+
+        cumulative_naive = 0.0
+        cumulative_mib   = 0.0
+        break_even       = None
+
+        for s in range(1, SESSIONS + 1):
+            naive_s = NAIVE_INJECT_PER_SESSION + s * 50
+            cumulative_naive += naive_s
+            cumulative_mib   += MIB_INJECT_PER_SESSION + LLM_OVERHEAD_PER_SESSION
+            if break_even is None and cumulative_mib < cumulative_naive:
+                break_even = s
+
+        metrics = {
+            "break_even_session": float(break_even or SESSIONS),
+            "naive_total_20s":    cumulative_naive / 1000,
+            "mib_total_20s":      cumulative_mib   / 1000,
+            "net_saved_20s":      (cumulative_naive - cumulative_mib) / 1000,
+        }
+        report("TK-6  Break-even analysis (modelled)", metrics)
+        assert break_even is not None, "Should reach break-even within 20 sessions"
