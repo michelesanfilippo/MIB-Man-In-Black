@@ -202,6 +202,18 @@ Less infos into context window but better experience. Less contradictions, more 
 
 ---
 
+## Privacy and data flow
+
+| Mode | Data leaves your machine? | Notes |
+|---|---|---|
+| **Local-only** (no LLM) | No | Decay, conflicts, Neuralyzation work. No event extraction. |
+| **Ollama** | No | Transcript sent to local Ollama process only. Fully private. |
+| **Claude or Copilot** | Yes — transcript fragments | Sent to `api.anthropic.com` for extraction, privacy filtering, identity inference. |
+
+To use MIB with zero cloud exposure, configure Ollama during `mib setup` or run `mib config set provider ollama`.
+
+---
+
 ## Platform compatibility
 
 MIB runs on **Windows, macOS, and Linux** without modification.
