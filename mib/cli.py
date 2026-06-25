@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich import print as rprint
 
 from mib.core.engine import MIB
+from mib.utils.atomic import safe_write_text
 
 console = Console()
 
@@ -425,6 +426,85 @@ def status(agent: str):
     console.print(Panel(panel_content, title=f"[bold]MIB Status — {agent}[/bold]", border_style="blue"))
 
 
+# ── doctor ───────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+@click.option("--clear-errors", "clear_errors_flag", is_flag=True, help="Truncate mib_error.log and exit")
+def doctor(agent: str, clear_errors_flag: bool):
+    """Run self-checks on MIB installation and DNA health."""
+    from mib.doctor.checks import run_all
+    from mib.utils.logging import clear_errors
+
+    if clear_errors_flag:
+        clear_errors()
+        console.print("[green]✓[/green] Error log cleared.")
+        return
+
+    llm = _build_llm_client()
+    results = run_all(agent=agent, llm_client=llm)
+
+    table = Table(title=f"[bold]MIB Doctor — {agent}[/bold]", show_header=True, header_style="bold")
+    table.add_column("Check", width=28)
+    table.add_column("Status", width=6)
+    table.add_column("Detail")
+
+    status_colors = {"PASS": "green", "WARN": "yellow", "FAIL": "red", "SKIP": "dim"}
+    has_fail = False
+
+    for r in results:
+        color = status_colors.get(r["status"], "white")
+        table.add_row(r["name"], f"[{color}]{r['status']}[/{color}]", r["detail"])
+        if r["status"] == "FAIL":
+            has_fail = True
+
+    console.print(table)
+
+    if has_fail:
+        console.print("[red]One or more checks FAILED. Review the details above.[/red]")
+        raise SystemExit(1)
+    else:
+        console.print("[green]All checks passed.[/green]")
+
+
+# ── restore ───────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.option("--agent", default="user")
+@click.option("--date", "snapshot_date", required=True, help="Snapshot date to restore (YYYY-MM-DD)")
+def restore(agent: str, snapshot_date: str):
+    """Restore DNA from a weekly snapshot. Current state is backed up first."""
+    import tarfile as _tarfile
+    from mib.utils.snapshot import _snapshots_dir
+
+    snap_path = _snapshots_dir() / f"{snapshot_date}.tar.gz"
+    if not snap_path.exists():
+        available = sorted(_snapshots_dir().glob("*.tar.gz"))
+        avail_list = ", ".join(f.stem for f in available) if available else "none"
+        console.print(f"[red]Snapshot not found: {snap_path}[/red]")
+        console.print(f"[dim]Available: {avail_list}[/dim]")
+        raise SystemExit(1)
+
+    agent_dir = Path.home() / ".mib" / "agents" / agent
+    if not click.confirm(
+        f"Restore agent '{agent}' from snapshot {snapshot_date}? Current state will be backed up.",
+        default=False,
+    ):
+        console.print("[yellow]Aborted.[/yellow]")
+        return
+
+    # Back up current state before overwriting
+    from mib.utils.snapshot import create_snapshot, _snapshots_dir as sd
+    backup = create_snapshot(agent_dir)
+    if backup:
+        console.print(f"[dim]Current state backed up to {backup}[/dim]")
+
+    # Extract snapshot
+    with _tarfile.open(snap_path, "r:gz") as tar:
+        tar.extractall(agent_dir.parent)
+    console.print(f"[green]✓[/green] Restored from {snap_path}")
+
+
 # ── neuralyze ─────────────────────────────────────────────────────────────────
 
 @main.command()
@@ -529,15 +609,8 @@ def genome(agent: str):
 # ── hook helpers ─────────────────────────────────────────────────────────────
 
 def _log_hook_error(hook_name: str, agent: str, exc: Exception) -> None:
-    import datetime, traceback
-    log_path = Path.home() / ".mib" / "mib_error.log"
-    try:
-        log_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(log_path, "a", encoding="utf-8") as f:
-            f.write(f"[{datetime.datetime.now().isoformat()}] hook:{hook_name} agent:{agent}\n")
-            f.write(traceback.format_exc() + "\n")
-    except Exception:
-        pass
+    from mib.utils.logging import log_error
+    log_error(hook_name, agent, exc)
 
 
 def _write_last_report(agent: str, report) -> None:
@@ -550,7 +623,7 @@ def _write_last_report(agent: str, report) -> None:
             "pending_conflicts": report.pending_conflicts,
             "promotions_available": report.promotions_available,
         }
-        report_path.write_text(_json.dumps(data), encoding="utf-8")
+        safe_write_text(report_path, _json.dumps(data))
     except Exception:
         pass
 
@@ -615,9 +688,9 @@ def hook_session_end(agent: str, transcript: str):
         instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
         if instructions_path.exists():
             context = m.inject_context()
-            instructions_path.write_text(
+            safe_write_text(
+                instructions_path,
                 f"<!-- MIB DNA — auto-updated by mib hook session-end -->\n{context}\n",
-                encoding="utf-8",
             )
 
         # Write last known scores for status-line polling
@@ -656,13 +729,8 @@ def status_line(agent: str):
         llm = "" if os.environ.get("ANTHROPIC_API_KEY") else " [local]"
         print(f"MIB {h_color}H:{h}{reset} {c_color}C:{c}{reset}{warn_str}{llm}", flush=True)
     except Exception as exc:
-        log_path = Path.home() / ".mib" / "mib_error.log"
-        try:
-            with open(log_path, "a", encoding="utf-8") as f:
-                import datetime
-                f.write(f"[{datetime.datetime.now().isoformat()}] status-line error: {exc}\n")
-        except Exception:
-            pass
+        from mib.utils.logging import log_error
+        log_error("status-line", agent, exc)
         print("MIB \033[31m?\033[0m", flush=True)
 
 
@@ -670,7 +738,7 @@ def status_line(agent: str):
 
 _STATUSBAR_PS1 = '''\
 # MIB status bar — auto-generated by `mib set-statusbar`
-# Shows: MIB H:XX C:XX | ctx[bar XX%]  +  ⚠ err if errors in last 24h
+# Shows: MIB H:XX C:XX | ctx[bar XX%]  +  ⚠ err if errors in last 1h
 $ErrorActionPreference = 'SilentlyContinue'
 
 function Read-Stdin {
@@ -701,7 +769,7 @@ function Get-MibPart {
     $errFlag = ''
     if (Test-Path $errorLog) {
         $age = (Get-Date) - (Get-Item $errorLog).LastWriteTime
-        if ($age.TotalHours -lt 24) { $errFlag = " `e[31m⚠ err`e[0m" }
+        if ($age.TotalHours -lt 1) { $errFlag = " `e[31m⚠ err`e[0m" }
     }
 
     if (-not (Test-Path $reportPath)) { return "MIB `e[33m--`e[0m${errFlag}" }
@@ -734,7 +802,7 @@ ERROR_LOG="$HOME/.mib/mib_error.log"
 err_flag=""
 if [ -f "$ERROR_LOG" ]; then
     age=$(( $(date +%s) - $(date -r "$ERROR_LOG" +%s 2>/dev/null || echo 0) ))
-    [ "$age" -lt 86400 ] && err_flag=" \\033[31m⚠ err\\033[0m"
+    [ "$age" -lt 3600 ] && err_flag=" \\033[31m⚠ err\\033[0m"
 fi
 
 if [ ! -f "$REPORT" ]; then
@@ -814,7 +882,7 @@ def set_statusbar(agent: str, editor: str):
             except Exception:
                 pass
         existing["statusLine"] = {"type": "command", "command": command, "refreshInterval": 60}
-        settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        safe_write_text(settings_path, json.dumps(existing, indent=2))
         console.print(f"[green]✓[/green] statusLine set in [dim]{settings_path}[/dim]")
 
     elif resolved == "copilot":
@@ -824,9 +892,9 @@ def set_statusbar(agent: str, editor: str):
         instructions_path.parent.mkdir(parents=True, exist_ok=True)
         m = _get_mib(agent)
         ctx = m.inject_context()
-        instructions_path.write_text(
+        safe_write_text(
+            instructions_path,
             f"<!-- MIB DNA — run `mib set-statusbar` to refresh -->\n{ctx}\n",
-            encoding="utf-8",
         )
         console.print(f"[green]✓[/green] Copilot context written to [dim]{instructions_path}[/dim]")
         console.print(
@@ -875,7 +943,7 @@ def _install_claude_code(agent: str = "user"):
         mcp_entry["args"] = ["serve", "--agent", agent]
     mcp_servers["mib"] = mcp_entry
 
-    settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    safe_write_text(settings_path, json.dumps(existing, indent=2))
     console.print(f"[green]✓[/green] MIB hooks installed in [dim]{settings_path}[/dim]")
     console.print(f"[green]✓[/green] MIB MCP server registered ([dim]{mib_path} serve[/dim])")
 
@@ -898,7 +966,7 @@ def _install_copilot(agent: str):
     hooks["SessionStart"] = [{"type": "command", "command": start_cmd, "timeout": 5}]
     hooks["Stop"]         = [{"type": "command", "command": end_cmd,   "timeout": 8}]
 
-    settings_path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+    safe_write_text(settings_path, json.dumps(existing, indent=2))
     console.print(f"[green]✓[/green] MIB hooks installed in [dim]{settings_path}[/dim]")
 
 
@@ -963,9 +1031,9 @@ def copilot_sync(agent: str, transcript: str):
         return
 
     context = m.inject_context()
-    instructions_path.write_text(
+    safe_write_text(
+        instructions_path,
         f"<!-- MIB DNA — auto-updated by mib copilot-sync -->\n{context}\n",
-        encoding="utf-8",
     )
     console.print(f"[green]✓[/green] DNA synced to [dim]{instructions_path}[/dim]")
 
