@@ -208,7 +208,7 @@ Less infos into context window but better experience. Less contradictions, more 
 |---|---|---|
 | **Local-only** (no LLM) | No | Decay, conflicts, Neuralyzation work. No event extraction. |
 | **Ollama** | No | Transcript sent to local Ollama process only. Fully private. |
-| **Anthropic, GPT or others** | Yes — transcript fragments | Sent to `api.anthropic.com` for extraction, privacy filtering, identity inference. |
+| **Anthropic, GPT or others** | Yes — transcript fragments | Sent to `exampleapi.com` for extraction, privacy filtering, identity inference. |
 
 To use MIB with zero cloud exposure, configure Ollama during `mib setup` or run `mib config set provider ollama`.
 
