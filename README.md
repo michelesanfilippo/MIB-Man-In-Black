@@ -118,7 +118,7 @@ Every entry has a type-specific decay rate. Knowledge fades if not reinforced. I
 confidence(t) = confidence₀ · e^(-λ_type · Δt) + reinforcement_bonus
 ```
 
-Reinforcement is automatic: at `SessionEnd`, MIB uses Haiku to match transcript content against active entries and restarts their decay clock — no manual annotation required.
+Reinforcement is automatic: at `SessionEnd`, MIB uses LLM to match transcript content against active entries and restarts their decay clock — no manual annotation required.
 
 ### Conflict detection and resolution
 
@@ -154,7 +154,7 @@ A configurable token budget cap (default ~1500 tokens) prevents the DNA from blo
 
 ### Semantic recall (ACR)
 
-Nothing is permanently deleted. Archived entries carry `recall_triggers` for keyword-based recall. When the session topic is provided, MIB first attempts keyword matching; if that finds nothing, it uses Haiku for semantic matching against the archive. Only entries relevant to the current topic are re-injected.
+Nothing is permanently deleted. Archived entries carry `recall_triggers` for keyword-based recall. When the session topic is provided, MIB first attempts keyword matching; if that finds nothing, it uses LLM for semantic matching against the archive. Only entries relevant to the current topic are re-injected.
 
 ### Adaptive calibration (mib learn)
 
@@ -180,7 +180,7 @@ Every 10th archival decision is held as `shadow_hold`. After 5 sessions, MIB che
 
 The gap compounds over time because naive memory grows unboundedly while MIB keeps DNA at a stable size.
 
-> ¹ MIB overhead = Haiku LLM calls during `session_end` (extraction, privacy filter, auto-reinforce, identity inference). Measured with `TokenCountingLLM` wrapper; ~800 tokens/session average on a typical transcript. Break-even: ~3 sessions.
+> ¹ MIB overhead = LLM calls during `session_end` (extraction, privacy filter, auto-reinforce, identity inference). Measured with `TokenCountingLLM` wrapper; ~800 tokens/session average on a typical transcript. Break-even: ~3 sessions.
 >
 > Token model: 1 token = 4 chars. Naive baseline = flat append-only dump, no ordering, no curation.  
 > Run `pytest benchmarks/bench_token_savings.py -v -s` to reproduce on your machine.
