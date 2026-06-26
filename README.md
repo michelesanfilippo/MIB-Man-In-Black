@@ -367,8 +367,8 @@ Both tools share the same DNA. Claude Code sessions update it automatically; Cop
       goals.yaml
       archive/             # archived entries (keyword + semantic recall)
       telemetry/           # trigger weights, decay rates, learn log
-    leo/                   # named agents get fully isolated DNA
-    planner/
+    customAgent/                   # named agents get fully isolated DNA
+    xyz/
   shared/                  # user-level constraints and values (read-only by agents)
     constraints.yaml
     values.yaml
