@@ -6,13 +6,13 @@
 
 **Persistent memory curation and identity inference for AI agents.**
 
-[![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.11+-yellow.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
 [![Coverage](https://codecov.io/gh/michelesanfilippo/MIB-Man-In-Black/branch/main/graph/badge.svg)](https://codecov.io/gh/michelesanfilippo/MIB-Man-In-Black)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-red.svg)]()
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-purple.svg)]()
-[![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-hook--enabled-blue.svg)]()
+[![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-hook--native-blue.svg)]()
 [![MCP](https://img.shields.io/badge/MCP-server--ready-pink.svg)]()
 
 *Agents don't get smarter by remembering more. They get smarter by remembering better.*
