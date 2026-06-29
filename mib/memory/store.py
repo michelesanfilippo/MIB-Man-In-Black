@@ -409,8 +409,15 @@ class MemoryStore:
             section_lines = [f"\n[{mem_type.value.upper()}]"]
             for e in entries_sorted:
                 sessions_label = f", {e.promotion_level_since}s" if e.promotion_level_since > 0 else ""
-                line = f"  - {e.content}  (conf:{e.confidence:.2f}{sessions_label})"
-                section_lines.append(line)
+                if e.supersedes:
+                    # Resolve superseded content from archive for display
+                    superseded_labels = self._superseded_labels(e.supersedes)
+                    for label in superseded_labels[:3]:  # cap at 3 to avoid bloat
+                        section_lines.append(f"  - MIGRATED FROM {label} → {e.content}  (conf:{e.confidence:.2f}{sessions_label})")
+                    if not superseded_labels:
+                        section_lines.append(f"  - {e.content}  (conf:{e.confidence:.2f}{sessions_label})")
+                else:
+                    section_lines.append(f"  - {e.content}  (conf:{e.confidence:.2f}{sessions_label})")
 
             section_chars = sum(len(l) + 1 for l in section_lines)
             if chars_used + section_chars > token_budget_chars:
@@ -746,6 +753,8 @@ class MemoryStore:
                 reinforce_buffer[existing.id] = reinforce_buffer.get(existing.id, 0.0) + 0.05
                 continue
 
+            superseded_ids = self._resolve_supersedes(ev, existing_map)
+
             entry = MemoryEntry(
                 id=f"{mem_type.value[:3]}-{uuid.uuid4().hex[:6]}",
                 type=mem_type,
@@ -755,10 +764,24 @@ class MemoryStore:
                 last_reinforced=ev.session_date,
                 sources=[ev.event_id],
                 ingested_session=self._total_sessions_logged(),
+                polarity=ev.polarity,
+                supersedes=superseded_ids,
             )
             new_by_type[mem_type].append(entry)
             # Add to local map so intra-session dedup works too
             existing_map[mem_type][content_key] = entry
+
+        # Collect superseded IDs before persisting new entries so we can
+        # archive them after the new entries are in place.
+        superseded_to_archive: list[tuple[MemoryEntry, MemoryType]] = []
+        for mem_type, new_entries in new_by_type.items():
+            for new_e in new_entries:
+                for sid in new_e.supersedes:
+                    for existing_e in list(existing_map.get(mem_type, {}).values()):
+                        if existing_e.id == sid and existing_e.id not in [
+                            x.id for x, _ in superseded_to_archive
+                        ]:
+                            superseded_to_archive.append((existing_e, mem_type))
 
         # Persist new entries, respecting MAX_ACTIVE cap per type
         from mib.core.models import MAX_ACTIVE
@@ -772,6 +795,10 @@ class MemoryStore:
                 # Keep highest-confidence entries within cap
                 combined = sorted(combined, key=lambda e: -e.confidence)[:cap]
             self.save_entries(mem_type, combined)
+
+        # Archive superseded entries now that new entries are persisted
+        for old_entry, _ in superseded_to_archive:
+            self.archive_entry(old_entry, ArchiveReason.SUPERSEDED)
 
         # Apply intra-session reinforcements for duplicate events
         if reinforce_buffer:
@@ -806,6 +833,48 @@ class MemoryStore:
         return HealthScorer(self).compute().coherence_score
 
     # ── Helpers ───────────────────────────────────────────────────────────────
+
+    def _superseded_labels(self, superseded_ids: list[str]) -> list[str]:
+        """Return short content labels for archived entries referenced by ID."""
+        if not superseded_ids:
+            return []
+        labels = []
+        for archive_file in (self.path / ARCHIVE_DIR).glob("*.yaml"):
+            raw = yaml.safe_load(archive_file.read_text(encoding="utf-8")) or []
+            for item in raw:
+                orig_id = item.get("original_id", "")
+                if orig_id in superseded_ids:
+                    content = item.get("content", orig_id)
+                    labels.append(content[:60])
+                    if len(labels) >= len(superseded_ids):
+                        return labels
+        return labels
+
+    def _resolve_supersedes(
+        self,
+        ev,
+        existing_map: dict,
+    ) -> list[str]:
+        """
+        Match supersedes_hints from an event against existing entries.
+
+        Hints are content keywords (e.g. "Java 8"). An existing entry matches
+        when its content contains ALL words of any hint (case-insensitive).
+        Returns the list of matching entry IDs to populate entry.supersedes.
+        """
+        if not ev.supersedes_hints:
+            return []
+        mem_type = ev.candidate_type
+        candidates = list(existing_map.get(mem_type, {}).values())
+        matched_ids = []
+        for hint in ev.supersedes_hints:
+            hint_words = hint.lower().split()
+            for candidate in candidates:
+                c_lower = candidate.content.lower()
+                if all(w in c_lower for w in hint_words):
+                    if candidate.id not in matched_ids:
+                        matched_ids.append(candidate.id)
+        return matched_ids
 
     def _remove_conflict_refs(self, archived_id: str) -> None:
         """Remove conflict refs pointing to an archived entry from all active entries."""

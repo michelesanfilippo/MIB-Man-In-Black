@@ -1,7 +1,7 @@
 from __future__ import annotations
 from enum import Enum
 from datetime import date
-from typing import Optional
+from typing import Literal, Optional
 from pydantic import BaseModel, Field
 
 
@@ -115,6 +115,8 @@ class MemoryEntry(BaseModel):
     archived_if_sources_invalidated: bool = True
     conflicts_with: list[ConflictRef] = Field(default_factory=list)
     shadow_hold: bool = False
+    polarity: Literal["positive", "negative"] = "positive"
+    supersedes: list[str] = Field(default_factory=list)  # IDs of entries this one replaces
 
 
 class ArchivedEntry(BaseModel):
@@ -144,6 +146,8 @@ class Event(BaseModel):
     candidate_content: str
     candidate_confidence: float = Field(default=0.60, ge=0.0, le=1.0)
     privacy_cleared: bool = False
+    polarity: Literal["positive", "negative"] = "positive"
+    supersedes_hints: list[str] = Field(default_factory=list)  # content keywords of entries being replaced
 
 
 class TriggerScore(BaseModel):

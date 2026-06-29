@@ -74,6 +74,7 @@ def extract_events(
 
     consolidated = _consolidate(llm, raw_candidates)
     events = _build_events(consolidated, sid, today)
+    events = _detect_migrations(llm, events)
     events = _privacy_filter(llm, events)
     return events
 
@@ -148,6 +149,30 @@ def _is_extractable(text: str) -> bool:
 
 
 # ── LLM pass 1 — extraction per turn ─────────────────────────────────────────
+
+_MIGRATION_PROMPT = """\
+You are MIB's migration detector. Examine the following memory candidates extracted \
+from a session and identify which ones express a TRANSITION (migrated from X to Y, \
+no longer uses X, switched from X to Y).
+
+CANDIDATES:
+{candidates}
+
+For each candidate that expresses a transition output an object:
+{{
+  "candidate_content": "<same content as input>",
+  "polarity": "positive",
+  "supersedes_hints": ["<old value 1>", "<old value 2>"]
+}}
+
+Rules:
+- supersedes_hints must be SHORT strings (2-5 words) that uniquely identify the old fact
+  (e.g. "Java 8", "Spring Boot 2", "uses React")
+- Only output entries for candidates that are clearly replacements; skip the rest
+- If no candidates express transitions, output []
+
+Output ONLY a JSON array.
+"""
 
 _EXTRACT_PROMPT = """\
 You are MIB's signal extractor. Your job: identify memory-worthy signals from a \
@@ -322,7 +347,74 @@ def _build_events(candidates: list[dict], session_id: str, session_date: date) -
     return events
 
 
-# ── LLM pass 3 — privacy filter ──────────────────────────────────────────────
+# ── LLM pass 3 — migration detection ────────────────────────────────────────
+
+# Regex patterns that hint at a migration/transition without LLM involvement.
+_MIGRATION_RE = re.compile(
+    r"\b(migrat|switch(ed)?|moved?\s+from|no\s+longer\s+use[sd]?|"
+    r"replac(ed?|ing)|upgrad(ed?|ing)|from\s+\w+\s+to\s+\w+)\b",
+    re.IGNORECASE,
+)
+
+
+def _detect_migrations(llm, events: list[Event]) -> list[Event]:
+    """
+    Enrich events that express a migration/supersession with polarity and
+    supersedes_hints, using a lightweight regex pre-check before the LLM call.
+    """
+    if not events or not llm:
+        return events
+
+    # Pre-filter: only send events whose content looks like a transition
+    migration_candidates = [
+        e for e in events
+        if _MIGRATION_RE.search(e.candidate_content) or _MIGRATION_RE.search(e.raw_excerpt)
+    ]
+    if not migration_candidates:
+        return events
+
+    candidates_payload = [
+        {"candidate_content": e.candidate_content, "event_id": e.event_id}
+        for e in migration_candidates
+    ]
+    prompt = _MIGRATION_PROMPT.format(
+        candidates=json.dumps(candidates_payload, ensure_ascii=False, indent=2)[:3000]
+    )
+
+    try:
+        response = llm_retry_call(
+            llm.messages.create,
+            model=_get_model(),
+            max_tokens=600,
+            messages=[{"role": "user", "content": prompt}],
+        )
+        raw = response.content[0].text.strip()
+        verdicts = _parse_json_array(raw)
+    except Exception as exc:
+        from mib.utils.logging import log_error
+        log_error("extractor:detect_migrations", "mib", exc)
+        return events
+
+    # Build lookup by content (LLM echoes back candidate_content, not event_id)
+    verdict_map: dict[str, dict] = {
+        v["candidate_content"]: v for v in verdicts if "candidate_content" in v
+    }
+
+    enriched = []
+    for e in events:
+        verdict = verdict_map.get(e.candidate_content)
+        if verdict:
+            hints = verdict.get("supersedes_hints", [])
+            if isinstance(hints, list):
+                e = e.model_copy(update={
+                    "polarity": "positive",
+                    "supersedes_hints": [str(h) for h in hints if h],
+                })
+        enriched.append(e)
+    return enriched
+
+
+# ── LLM pass 4 — privacy filter ──────────────────────────────────────────────
 
 _PRIVACY_PROMPT = """\
 You are MIB's privacy filter. Examine each memory candidate and determine if it \
