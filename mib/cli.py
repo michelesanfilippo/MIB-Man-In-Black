@@ -548,9 +548,22 @@ def restore(agent: str, snapshot_date: str):
     if backup:
         console.print(f"[dim]Current state backed up to {backup}[/dim]")
 
-    # Extract snapshot
+    # Extract snapshot — use the `data` filter (Python 3.12+) to block
+    # path-traversal and absolute paths in the archive. Falls back to a
+    # manual prefix check on older interpreters.
+    target_root = agent_dir.parent.resolve()
     with _tarfile.open(snap_path, "r:gz") as tar:
-        tar.extractall(agent_dir.parent)
+        try:
+            tar.extractall(agent_dir.parent, filter="data")
+        except TypeError:
+            # Python < 3.12: validate members manually
+            safe_members = []
+            for m in tar.getmembers():
+                resolved = (target_root / m.name).resolve()
+                if not str(resolved).startswith(str(target_root)):
+                    raise RuntimeError(f"Refusing unsafe path in snapshot: {m.name}")
+                safe_members.append(m)
+            tar.extractall(agent_dir.parent, members=safe_members)  # nosec B202
     console.print(f"[green]✓[/green] Restored from {snap_path}")
 
 

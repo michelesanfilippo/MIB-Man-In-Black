@@ -43,8 +43,13 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install pip-audit
-      - name: Install project (resolve actual deps)
-        run: pip install -e ".[dev]"
-      - name: Run pip-audit
-        run: pip-audit --strict
+      - name: Install project dependencies into a venv
+        run: |
+          python -m venv .audit-venv
+          .audit-venv/bin/pip install --upgrade pip
+          .audit-venv/bin/pip install -e ".[dev]"
+          .audit-venv/bin/pip install pip-audit
+      - name: Run pip-audit on installed dependencies
+        # `--skip-editable` excludes the local editable install of mib-neuralyzer
+        # (not published to PyPI). Only third-party deps are audited.
+        run: .audit-venv/bin/pip-audit --strict --skip-editable
