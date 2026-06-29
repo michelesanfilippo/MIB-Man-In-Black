@@ -238,6 +238,44 @@ After setup, MIB is fully operational. No other configuration required.
 
 > **note:** after `pip install`, if `mib` is not found, run the setup wizard once to get PATH instructions, or use `python -m mib` as a drop-in replacement for any `mib` command.
 
+
+### Try MIB in 30 seconds (no API key)
+
+The repo ships with a self-contained, fully offline demo that runs the entire
+pipeline on a synthetic transcript with a built-in conflict
+(`Java 11 → Java 21`, `Spring Boot 2 → Spring Boot 3`):
+
+```bash
+git clone https://github.com/<owner>/mib.git
+cd mib
+pip install -e .
+python examples/demo_session.py            # rich, human-friendly output
+python examples/demo_session.py --json     # machine-readable summary
+python examples/demo_session.py --keep     # keep the temp DNA dir to inspect
+```
+
+You'll see:
+
+- the empty DNA at first SessionStart,
+- the typed entries created at SessionEnd,
+- the second session **superseding** the stale facts (Spring Boot 2 / Java 11
+  move to the archive, Spring Boot 3 / Java 21 take their place),
+- the final genome snapshot, archive listing, and health report.
+
+The demo uses a tiny **scripted in-process LLM** — no Anthropic / Ollama
+required. It's the fastest way to see what MIB actually does end-to-end.
+
+### Provider extras
+
+The default `pip install mib-neuralyzer` is **local-only** — no cloud SDK is
+pulled in. Opt into a provider when you install:
+
+```bash
+pip install "mib-neuralyzer[anthropic]"   # Anthropic API or Bedrock-compatible gateway
+pip install "mib-neuralyzer[ollama]"      # Local Ollama (uses stdlib urllib, no extra deps)
+pip install "mib-neuralyzer[all]"         # Anthropic + sentence-transformers + MCP
+```
+
 ---
 
 ## Running MIB commands
