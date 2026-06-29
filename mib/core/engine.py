@@ -162,7 +162,10 @@ class MIB:
         except Exception:
             pass
 
-        # 13. Return health report
+        # 13. Advance and expire pending petitions
+        self.store.expire_old_petitions()
+
+        # 14. Return health report
         return self.health.compute()
 
     # ── LLM-powered helpers ───────────────────────────────────────────────────

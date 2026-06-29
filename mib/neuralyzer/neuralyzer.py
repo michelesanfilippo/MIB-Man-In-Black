@@ -83,6 +83,11 @@ class Neuralyzer:
             "promote": [self._promotion_dict(e, t) for e, t in plan["promote"]],
             "consolidate": plan["consolidate"],
             "protect": [self._entry_dict(e, "auto") for e in plan["protect"]],
+            "petition": [
+                {"entry_a": a.id, "entry_b": b.id,
+                 "content_a": a.content[:60], "content_b": b.content[:60]}
+                for a, b in plan["petition"]
+            ],
             "health_before": health_before,
             "health_after": health_after,
             "coherence_before": coherence_before,
@@ -101,6 +106,7 @@ class Neuralyzer:
         to_promote: list[tuple[MemoryEntry, MemoryType]] = []
         to_consolidate: list[dict] = []
         to_protect: list[MemoryEntry] = []
+        to_petition: list[tuple[MemoryEntry, MemoryEntry]] = []
 
         for entry in all_entries:
             if entry.protected:
@@ -119,18 +125,18 @@ class Neuralyzer:
                     to_archive.append((entry, ArchiveReason.GOAL_EXPIRED))
                     continue
 
-            # Archive: conflict loser.
-            # Primary rule: higher confidence wins when gap > 0.10.
-            # Tiebreaker: when |gap| <= 0.10, the newer entry (more recent
-            # created_at) wins — it is almost certainly an update of the older one.
+            # Archive: conflict loser (gap > 0.10 → auto-resolve; gap ≤ 0.10 → petition).
             for conflict in entry.conflicts_with:
                 if conflict.resolution == "pending":
                     other = self.store.get(conflict.id)
                     if other:
                         conf_gap = other.confidence - entry.confidence
                         small_gap = abs(conf_gap) <= 0.10
-                        other_is_newer = other.created_at > entry.created_at
-                        if conf_gap > 0.10 or (small_gap and other_is_newer):
+                        if small_gap:
+                            # Ambiguous: escalate to MIB Council instead of
+                            # auto-archiving — user decides which entry wins.
+                            to_petition.append((entry, other))
+                        elif conf_gap > 0.10:
                             to_archive.append((entry, ArchiveReason.CONFLICT_LOSER))
                             break
 
@@ -151,6 +157,7 @@ class Neuralyzer:
             "promote": to_promote,
             "consolidate": to_consolidate,
             "protect": to_protect,
+            "petition": to_petition,
         }
 
     def _eligible_for_promotion(self, entry: MemoryEntry) -> MemoryType | None:
@@ -227,6 +234,9 @@ class Neuralyzer:
                 since=today,
             )
 
+        for entry_a, entry_b in plan["petition"]:
+            self.store.add_petition(entry_a, entry_b)
+
         # Serialise plan to JSON-safe dicts before persisting — Pydantic objects
         # are not natively YAML-serializable.
         serialisable = {
@@ -234,6 +244,10 @@ class Neuralyzer:
             "promote": [self._promotion_dict(e, t) for e, t in plan["promote"]],
             "consolidate": plan["consolidate"],
             "protect": [self._entry_dict(e, "auto") for e in plan["protect"]],
+            "petition": [
+                {"entry_a": a.id, "entry_b": b.id}
+                for a, b in plan["petition"]
+            ],
         }
         self.store.save_session_diff(serialisable)
 

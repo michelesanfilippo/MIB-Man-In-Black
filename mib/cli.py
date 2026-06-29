@@ -488,6 +488,7 @@ def status(agent: str):
         f"Active entries:   {report.total_active}\n"
         f"Archived entries: {report.total_archived}\n"
         f"Pending conflicts:{report.pending_conflicts}\n"
+        f"Pending petitions:{report.pending_petitions}\n"
         f"Promotions ready: {report.promotions_available}\n\n"
         f"[dim]Trigger score: {report.trigger_score.total:.2f} "
         f"({'FIRES' if report.trigger_score.should_fire else 'below threshold'})[/dim]\n"
@@ -1125,6 +1126,34 @@ def copilot_sync(agent: str, transcript: str):
         console.print(f"[yellow]  {report.pending_conflicts} unresolved conflict(s) — run [bold]mib neuralyze[/bold] to resolve.[/yellow]")
     if report.promotions_available:
         console.print(f"[dim]  {report.promotions_available} promotion(s) ready — will apply on next neuralyze.[/dim]")
+
+
+# ── resolve (MIB Council) ────────────────────────────────────────────────────
+
+@main.command()
+@click.argument("petition_id")
+@click.argument("outcome", type=click.Choice(["a", "b", "both", "neither"]))
+@click.option("--agent", default="user")
+def resolve(petition_id: str, outcome: str, agent: str):
+    """Resolve a MIB Council petition.
+
+    \b
+    PETITION_ID  the pet-XXXXXX id shown in [MIB_COUNCIL] or `mib status`
+    OUTCOME      a       → keep first entry, archive second
+                 b       → keep second entry, archive first
+                 both    → keep both, clear the conflict flag
+                 neither → archive both
+    """
+    m = _get_mib(agent)
+    ok = m.store.resolve_petition(petition_id, outcome)
+    if ok:
+        console.print(f"[green]✓[/green] Petition [bold]{petition_id}[/bold] resolved: {outcome}")
+    else:
+        console.print(
+            f"[red]Petition {petition_id} not found or already resolved.[/red]\n"
+            "[dim]Run [bold]mib status[/bold] to see pending petitions.[/dim]"
+        )
+        raise SystemExit(1)
 
 
 # ── serve (MCP) ───────────────────────────────────────────────────────────────

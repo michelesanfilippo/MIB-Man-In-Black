@@ -32,6 +32,12 @@ class ConflictResolution(str, Enum):
     AUTO_RESOLVED = "auto_resolved"
 
 
+class PetitionStatus(str, Enum):
+    PENDING = "pending"
+    RESOLVED = "resolved"
+    EXPIRED = "expired"
+
+
 class ArchiveReason(str, Enum):
     LOW_CONFIDENCE = "low_confidence"
     SUPERSEDED = "superseded"
@@ -87,6 +93,18 @@ ARCHIVE_TTL: dict[MemoryType, Optional[int]] = {
     MemoryType.PREFERENCE:  180,
     MemoryType.GOAL:        30,
 }
+
+
+class Petition(BaseModel):
+    id: str
+    type: Literal["conflict"] = "conflict"
+    entries: list[str]           # [entry_id_a, entry_id_b]
+    entry_contents: list[str]    # short labels for display (populated at creation)
+    created_at: date
+    sessions_open: int = 0       # incremented each session_end until resolved/expired
+    status: PetitionStatus = PetitionStatus.PENDING
+    resolution: Optional[str] = None  # "a" | "b" | "both" | "neither"
+    resolved_at: Optional[date] = None
 
 
 class ConflictRef(BaseModel):
@@ -175,3 +193,4 @@ class HealthReport(BaseModel):
     trigger_score: TriggerScore = Field(default_factory=TriggerScore)
     pending_conflicts: int = 0
     promotions_available: int = 0
+    pending_petitions: int = 0

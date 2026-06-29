@@ -104,4 +104,5 @@ class HealthScorer:
             trigger_score=trigger_score,
             pending_conflicts=pending_conflicts,
             promotions_available=promotions_available,
+            pending_petitions=self.store.pending_petitions_count(),
         )

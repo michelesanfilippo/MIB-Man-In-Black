@@ -19,6 +19,7 @@ from mib.conflict.detector import get_detector
 from mib.core.models import (
     MemoryEntry, ArchivedEntry, MemoryType, ArchiveReason,
     DECAY_RATES, ARCHIVE_TTL, CONFIDENCE_MIN, ConflictResolution, ConflictRef,
+    Petition, PetitionStatus,
 )
 
 # Files per type
@@ -426,8 +427,28 @@ class MemoryStore:
             lines.extend(section_lines)
             chars_used += section_chars
 
+        # Optional: [MIB_COUNCIL] — pending petitions, cap 3
+        council_lines = self._build_council_section()
+        if council_lines:
+            council_chars = sum(len(l) + 1 for l in council_lines)
+            if chars_used + council_chars <= token_budget_chars:
+                lines.extend(council_lines)
+
         lines.append("\n</MIB_DNA>")
         return "\n".join(lines)
+
+    def _build_council_section(self) -> list[str]:
+        """Build [MIB_COUNCIL] block from pending petitions (cap 3)."""
+        petitions = self.load_petitions()
+        pending = [p for p in petitions if p.status.value == "pending"][:3]
+        if not pending:
+            return []
+        section = ["\n[MIB_COUNCIL]"]
+        for p in pending:
+            a = p.entry_contents[0] if len(p.entry_contents) > 0 else p.entries[0]
+            b = p.entry_contents[1] if len(p.entry_contents) > 1 else p.entries[1]
+            section.append(f'  - {p.id}: "{a}" vs "{b}" — ask the user which is correct')
+        return section
 
     def _build_identity_axes_section(self) -> list[str]:
         """Build the [IDENTITY_AXES] section from identity_axes.yaml."""
@@ -823,6 +844,151 @@ class MemoryStore:
     def update_identity_axes(self, axes: dict) -> None:
         path = self.path / "identity_axes.yaml"
         safe_write_text(path, yaml.dump(axes, allow_unicode=True, sort_keys=False))
+
+    # ── Petitions (MIB Council) ───────────────────────────────────────────────
+
+    _PETITIONS_FILE = "petitions.yaml"
+    _PETITION_TTL_SESSIONS = 10  # auto-expire after N sessions unresolved
+
+    def load_petitions(self) -> list[Petition]:
+        path = self.path / TELEMETRY_DIR / self._PETITIONS_FILE
+        if not path.exists():
+            return []
+        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+        result = []
+        for item in raw:
+            try:
+                result.append(Petition(**item))
+            except Exception:
+                continue
+        return result
+
+    def save_petitions(self, petitions: list[Petition]) -> None:
+        path = self.path / TELEMETRY_DIR / self._PETITIONS_FILE
+        data = [p.model_dump(mode="json") for p in petitions]
+        safe_write_text(path, yaml.dump(data, allow_unicode=True, sort_keys=False))
+
+    def add_petition(self, entry_a: MemoryEntry, entry_b: MemoryEntry) -> Petition:
+        """Create a new PENDING petition for two conflicting entries."""
+        import uuid
+        petitions = self.load_petitions()
+        # Idempotent: don't create a duplicate for the same pair
+        for p in petitions:
+            if p.status == PetitionStatus.PENDING:
+                pair = set(p.entries)
+                if pair == {entry_a.id, entry_b.id}:
+                    return p
+        petition = Petition(
+            id=f"pet-{uuid.uuid4().hex[:6]}",
+            entries=[entry_a.id, entry_b.id],
+            entry_contents=[entry_a.content[:80], entry_b.content[:80]],
+            created_at=date.today(),
+        )
+        petitions.append(petition)
+        self.save_petitions(petitions)
+        return petition
+
+    def pending_petitions_count(self) -> int:
+        return sum(1 for p in self.load_petitions() if p.status == PetitionStatus.PENDING)
+
+    def expire_old_petitions(self) -> list[str]:
+        """
+        Increment sessions_open on all pending petitions.
+        Petitions that reach _PETITION_TTL_SESSIONS fall back to auto-resolve
+        (high-conf wins) and are marked EXPIRED.
+        Returns list of expired petition IDs.
+        """
+        petitions = self.load_petitions()
+        expired_ids: list[str] = []
+        changed = False
+        for p in petitions:
+            if p.status != PetitionStatus.PENDING:
+                continue
+            p.sessions_open += 1
+            if p.sessions_open >= self._PETITION_TTL_SESSIONS:
+                p.status = PetitionStatus.EXPIRED
+                p.resolution = "auto"
+                p.resolved_at = date.today()
+                expired_ids.append(p.id)
+                # Auto-resolve: keep highest-confidence entry, archive the other
+                self._auto_resolve_petition(p)
+            changed = True
+        if changed:
+            self.save_petitions(petitions)
+        return expired_ids
+
+    def _auto_resolve_petition(self, petition: Petition) -> None:
+        """Archive the lower-confidence entry of an expired petition."""
+        if len(petition.entries) < 2:
+            return
+        entries = [self.get(eid) for eid in petition.entries]
+        entries = [e for e in entries if e is not None]
+        if len(entries) < 2:
+            return
+        # Sort by confidence descending — archive the loser
+        entries.sort(key=lambda e: -e.confidence)
+        loser = entries[-1]
+        self.archive_entry(loser, ArchiveReason.CONFLICT_LOSER)
+
+    def resolve_petition(self, petition_id: str, outcome: str) -> bool:
+        """
+        Resolve a petition manually.
+        outcome: "a" | "b" | "both" | "neither"
+          a       → keep entry[0], archive entry[1]
+          b       → keep entry[1], archive entry[0]
+          both    → keep both, clear conflict flags
+          neither → archive both
+        Returns True if the petition was found and resolved.
+        """
+        petitions = self.load_petitions()
+        target = next((p for p in petitions if p.id == petition_id), None)
+        if not target or target.status != PetitionStatus.PENDING:
+            return False
+
+        entries = [self.get(eid) for eid in target.entries]
+        a = entries[0] if len(entries) > 0 else None
+        b = entries[1] if len(entries) > 1 else None
+
+        if outcome == "a":
+            if b:
+                self.archive_entry(b, ArchiveReason.CONFLICT_LOSER)
+        elif outcome == "b":
+            if a:
+                self.archive_entry(a, ArchiveReason.CONFLICT_LOSER)
+        elif outcome == "neither":
+            for e in [a, b]:
+                if e:
+                    self.archive_entry(e, ArchiveReason.CONFLICT_LOSER)
+        elif outcome == "both":
+            # Clear conflict refs on both entries
+            for e in [a, b]:
+                if not e:
+                    continue
+                other_id = b.id if e.id == (a.id if a else None) else (a.id if a else None)
+                if other_id:
+                    self._remove_conflict_refs_between(e.id, other_id)
+
+        target.status = PetitionStatus.RESOLVED
+        target.resolution = outcome
+        target.resolved_at = date.today()
+        self.save_petitions(petitions)
+        return True
+
+    def _remove_conflict_refs_between(self, id_a: str, id_b: str) -> None:
+        """Remove mutual conflict refs between exactly two entries."""
+        for mem_type in MemoryType:
+            entries = self.by_type(mem_type)
+            changed = False
+            for e in entries:
+                if e.id not in (id_a, id_b):
+                    continue
+                before = len(e.conflicts_with)
+                other = id_b if e.id == id_a else id_a
+                e.conflicts_with = [c for c in e.conflicts_with if c.id != other]
+                if len(e.conflicts_with) != before:
+                    changed = True
+            if changed:
+                self.save_entries(mem_type, entries)
 
     def compute_health(self) -> int:
         from mib.health.scorer import HealthScorer

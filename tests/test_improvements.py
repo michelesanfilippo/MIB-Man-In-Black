@@ -240,10 +240,10 @@ class TestContextTokenBudget:
 
 class TestConflictTiebreakerByDate:
 
-    def test_newer_entry_wins_when_confidence_gap_small(self):
+    def test_small_gap_creates_petition_keeps_both_active(self):
         """
-        When gap < 0.10, the newer entry (the update) should win
-        even if it is not strictly higher confidence.
+        When |gap| <= 0.10 the Neuralyzer escalates to a Council petition
+        instead of auto-archiving. Both entries stay active until the user resolves.
         """
         store = _store()
         today = date.today()
@@ -258,7 +258,7 @@ class TestConflictTiebreakerByDate:
         newer = MemoryEntry(
             id="k-new", type=MemoryType.KNOWLEDGE,
             content="project uses PostgreSQL as primary database",
-            confidence=0.80,  # slightly lower, gap = 0.02 < 0.10
+            confidence=0.80,  # gap = 0.02 <= 0.10 → petition
             created_at=today - timedelta(days=5),
             last_reinforced=today - timedelta(days=5),
         )
@@ -269,8 +269,9 @@ class TestConflictTiebreakerByDate:
         Neuralyzer(store).run(dry_run=False)
 
         active_ids = {e.id for e in store.by_type(MemoryType.KNOWLEDGE)}
-        assert "k-new" in active_ids, "Newer entry should survive"
-        assert "k-old" not in active_ids, "Older entry should be archived as superseded"
+        assert "k-new" in active_ids, "Newer entry should still be active (awaiting petition)"
+        assert "k-old" in active_ids, "Older entry should still be active (awaiting petition)"
+        assert store.pending_petitions_count() == 1, "A petition should have been created"
 
     def test_large_gap_still_wins_by_confidence(self):
         """When gap > 0.10, higher confidence still wins regardless of date."""
