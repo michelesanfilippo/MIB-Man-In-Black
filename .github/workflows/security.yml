@@ -43,19 +43,18 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Install dependencies (without the local package)
+      - name: Install pip-audit and project dependencies
         run: |
-          pip install --upgrade pip
-          # Install only the declared dependencies, not the local editable package.
-          # This way pip-audit sees only PyPI-published packages and can audit them.
+          pip install --upgrade pip pip-audit
+          # Install only declared PyPI dependencies, not the local editable package.
+          # pip-audit then audits only third-party packages.
           pip install $(python -c "
-          import tomllib, sys
+          import tomllib
           with open('pyproject.toml','rb') as f:
               t = tomllib.load(f)
           deps = t['project']['dependencies']
           extras = t['project'].get('optional-dependencies',{})
           all_deps = deps + extras.get('dev',[])
-          # drop the local package reference if any
           all_deps = [d for d in all_deps if 'mib' not in d.lower()]
           print(' '.join(all_deps))
           ")
