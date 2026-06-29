@@ -125,6 +125,8 @@ def config_path():
 def setup():
     """First-run setup: initialize DNA, configure API key, install hooks."""
     import os
+    from mib.utils.banner import print_banner
+    print_banner()
 
     console.print("\n[bold]MIB Setup[/bold]")
     console.print("[dim]All data stays local on this machine. No telemetry, no remote storage.[/dim]\n")
@@ -456,6 +458,9 @@ def init(agent: str):
     Use a custom --agent name only for autonomous agents that need their own
     isolated DNA (e.g. a planner agent, a reviewer agent).
     """
+    from mib.utils.banner import print_banner
+    print_banner()
+
     base = Path.home() / ".mib" / "agents" / agent
     base.mkdir(parents=True, exist_ok=True)
     for subdir in ["archive", "telemetry"]:
@@ -477,6 +482,9 @@ def init(agent: str):
 @click.option("--agent", default="user")
 def status(agent: str):
     """Show memory health and trigger score."""
+    from mib.utils.banner import print_banner
+    print_banner()
+
     m = _get_mib(agent)
     report = m.status()
 
@@ -731,6 +739,9 @@ def hook():
 def hook_session_start(agent: str, topic: Optional[str]):
     """SessionStart hook — outputs DNA context to stdout."""
     try:
+        from mib.utils.banner import print_tagline
+        print_tagline(stderr=True)
+
         m = _get_mib(agent)
         context = m.session_start(topic=topic)
         output = {
