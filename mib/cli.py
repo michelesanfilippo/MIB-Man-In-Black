@@ -295,65 +295,9 @@ def setup():
 
 
 def _build_transcript_from_jsonl(session_id: str, cwd: str) -> str:
-    """
-    Reconstruct a Human/Assistant transcript from the Claude Code session JSONL.
-
-    Claude Code stores every session in ~/.claude/projects/<slug>/<session_id>.jsonl.
-    Each line is a JSON object; we pick the ones with role user/assistant and
-    extract the plain-text content, skipping tool calls and thinking blocks.
-    """
-    if not session_id:
-        return ""
-
-    try:
-        # Derive project slug from cwd (Claude Code replaces path separators with -)
-        slug = cwd.replace("\\", "-").replace("/", "-").replace(":", "-").lstrip("-") if cwd else None
-        projects_root = Path.home() / ".claude" / "projects"
-
-        # Find the JSONL: prefer the slug-derived path, fall back to a glob search
-        candidates: list[Path] = []
-        if slug:
-            candidates.append(projects_root / slug / f"{session_id}.jsonl")
-        candidates += sorted(projects_root.rglob(f"{session_id}.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-
-        jsonl_path = next((p for p in candidates if p.exists()), None)
-        if not jsonl_path:
-            return ""
-
-        turns: list[str] = []
-        for raw in jsonl_path.read_text(encoding="utf-8").splitlines():
-            try:
-                obj = json.loads(raw)
-            except Exception:
-                continue
-
-            msg = obj.get("message", {})
-            role = msg.get("role")
-            if role not in ("user", "assistant"):
-                continue
-
-            content = msg.get("content", "")
-
-            # content may be a plain string or a list of blocks
-            if isinstance(content, str):
-                text = content.strip()
-            elif isinstance(content, list):
-                parts = []
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        parts.append(block.get("text", "").strip())
-                text = "\n".join(p for p in parts if p)
-            else:
-                continue
-
-            if text:
-                label = "Human" if role == "user" else "Assistant"
-                turns.append(f"{label}: {text}")
-
-        return "\n\n".join(turns)
-
-    except Exception:
-        return ""
+    """Thin wrapper around `mib.commands.transcript.build_transcript_from_jsonl`."""
+    from mib.commands.transcript import build_transcript_from_jsonl
+    return build_transcript_from_jsonl(session_id, cwd)
 
 
 def _write_api_key_to_profile(api_key: str) -> None:
@@ -631,32 +575,10 @@ def neuralyze(agent: str, explain: bool):
                             border_style="green"))
 
 
-_NEURALYZE_ACTION_KEYS = ("archive", "promote", "consolidate", "protect")
-
 def _format_neuralyze_preview(result: dict) -> str:
-    lines = []
-    for action in _NEURALYZE_ACTION_KEYS:
-        entries = result.get(action, [])
-        if not entries:
-            continue
-        lines.append(f"[bold]{action.upper()}  ({len(entries)})[/bold]")
-        for e in entries:
-            if not isinstance(e, dict):
-                continue
-            reason = e.get("reason") or e.get("to_type") or ""
-            lines.append(
-                f"  · {e.get('id','?')}  [{e.get('type','?')}]"
-                f"  \"{e.get('content','?')}\"  {reason}"
-            )
-        lines.append("")
-    if "health_delta" in result:
-        h_delta = result["health_delta"]
-        delta_str = f" ({'+' if h_delta >= 0 else ''}{h_delta})" if h_delta != 0 else ""
-        lines.append(
-            f"Health: {result['health_before']} -> {result['health_after']}{delta_str}  |  "
-            f"Coherence: {result['coherence_before']} -> {result['coherence_after']}"
-        )
-    return "\n".join(lines) if lines else "Nothing to do."
+    """Thin wrapper around `mib.commands.preview.format_neuralyze_preview`."""
+    from mib.commands.preview import format_neuralyze_preview
+    return format_neuralyze_preview(result)
 
 
 # ── diff ──────────────────────────────────────────────────────────────────────

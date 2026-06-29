@@ -97,8 +97,8 @@ def test_emit_status_line_max_values(capsys):
 # ── extract_topic_from_payload ────────────────────────────────────────────────
 
 def test_extract_topic_from_workspace():
-    payload = {"workspace": {"current_dir": "/home/user/my-project"}}
-    assert extract_topic_from_payload(payload) == "/home/user/my-project"
+    payload = {"workspace": {"current_dir": "/tmp/my-project"}}
+    assert extract_topic_from_payload(payload) == "/tmp/my-project"
 
 
 def test_extract_topic_from_context():
@@ -108,10 +108,10 @@ def test_extract_topic_from_context():
 
 def test_extract_topic_workspace_takes_priority():
     payload = {
-        "workspace": {"current_dir": "/home/user/project"},
+        "workspace": {"current_dir": "/tmp/project"},
         "context": {"topic": "other topic"},
     }
-    assert extract_topic_from_payload(payload) == "/home/user/project"
+    assert extract_topic_from_payload(payload) == "/tmp/project"
 
 
 def test_extract_topic_empty_payload():
