@@ -7,24 +7,20 @@ Tests for Fase 4 — Signal quality:
   F4-I5: recall triggers cleanup (stop_words, len cutoff, cap)
 """
 from __future__ import annotations
-import tempfile
-from datetime import date, timedelta
-from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
-import pytest
 import yaml
 
-from mib.config import MibConfig, reload_config
+from mib.config import MibConfig
 from mib.conflict.detector import (
     HeuristicConflictDetector,
     EmbeddingConflictDetector,
     get_detector,
 )
 from mib.core.models import (
-    ConflictRef, MemoryEntry, MemoryType, SignalType, Event,
+    ConflictRef, MemoryType,
 )
-from mib.memory.store import MemoryStore, _add_conflict
+from mib.memory.store import MemoryStore
 from mib.neuralyzer.neuralyzer import Neuralyzer
 from tests.conftest import make_entry, make_event, null_llm
 
@@ -250,9 +246,6 @@ class TestShadowHoldRandomised:
     def test_shadow_hold_is_reproducible_same_seed(self, tmp_path):
         store = MemoryStore(tmp_path)
         neuralyzer = Neuralyzer(store)
-
-        entries = [make_entry(f"k-{i}", MemoryType.KNOWLEDGE, f"e{i}", 0.40) for i in range(50)]
-        archive_list = [(e, None) for e in entries]
 
         # First run — note which are shadow
         with patch.object(store, "_total_sessions_logged", return_value=42), \

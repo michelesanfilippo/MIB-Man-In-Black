@@ -27,16 +27,37 @@ def _build_llm_client():
       2. Bedrock env vars  — AWS_BEARER_TOKEN_BEDROCK + ANTHROPIC_BEDROCK_BASE_URL
       3. Standard Anthropic API — ANTHROPIC_API_KEY
       4. None (local-only mode)
+
+    The `anthropic` package is an *optional* dependency — if it isn't installed,
+    cloud providers degrade to "local-only" with a hint on how to enable them.
     """
     import os
     from mib.config import load_config
 
     cfg = load_config()
 
-    # Ollama — fully local, no cloud
+    # Ollama — fully local, no cloud, no extra deps
     if cfg.provider == "ollama":
         from mib.providers.ollama import OllamaClient
         return OllamaClient(base_url=cfg.ollama_url, model=cfg.ollama_model)
+
+    try:
+        import anthropic  # noqa: F401
+    except ImportError:
+        # Only warn once and only if the user asked for a cloud provider
+        wants_cloud = (
+            cfg.provider in ("anthropic", "bedrock")
+            or os.environ.get("ANTHROPIC_API_KEY")
+            or os.environ.get("AWS_BEARER_TOKEN_BEDROCK")
+        )
+        if wants_cloud:
+            console.print(
+                "[yellow]MIB cloud provider requested but the `anthropic` "
+                "package is not installed.[/yellow]\n"
+                "[dim]Install it with: pip install 'mib-neuralyzer[anthropic]'  "
+                "(or [ollama] for fully local mode)[/dim]"
+            )
+        return None
 
     import anthropic
 
@@ -247,7 +268,8 @@ def setup():
         _install_copilot(agent)
 
     # ── Step 4: PATH check (Windows only) ────────────────────────────────────
-    import platform, shutil
+    import platform
+    import shutil
     if platform.system() == "Windows" and not shutil.which("mib"):
         import sys
         scripts_dir = Path(sys.executable).parent / "Scripts"
@@ -336,7 +358,6 @@ def _build_transcript_from_jsonl(session_id: str, cwd: str) -> str:
 
 def _write_api_key_to_profile(api_key: str) -> None:
     """Best-effort: append ANTHROPIC_API_KEY export to shell profile."""
-    import platform
 
     line    = f'\nexport ANTHROPIC_API_KEY="{api_key}"\n'
     line_ps = f'\n$env:ANTHROPIC_API_KEY = "{api_key}"\n'
@@ -345,7 +366,6 @@ def _write_api_key_to_profile(api_key: str) -> None:
 
 def _write_bedrock_gateway_to_profile(base_url: str, token: str) -> None:
     """Best-effort: append Bedrock gateway env vars to shell profile."""
-    import platform
 
     line = (
         f'\nexport ANTHROPIC_BEDROCK_BASE_URL="{base_url}"\n'
@@ -579,7 +599,7 @@ def restore(agent: str, snapshot_date: str):
         return
 
     # Back up current state before overwriting
-    from mib.utils.snapshot import create_snapshot, _snapshots_dir as sd
+    from mib.utils.snapshot import create_snapshot
     backup = create_snapshot(agent_dir)
     if backup:
         console.print(f"[dim]Current state backed up to {backup}[/dim]")
@@ -711,19 +731,44 @@ def _log_hook_error(hook_name: str, agent: str, exc: Exception) -> None:
     log_error(hook_name, agent, exc)
 
 
-def _write_last_report(agent: str, report) -> None:
+def _write_last_report(agent: str, report=None, error: Optional[str] = None) -> None:
+    """Persist last-known scores so the status bar can read them.
+
+    On pipeline failure call with ``report=None, error="<message>"`` — the
+    status bar will surface a warning flag instead of stale scores.
+    """
     import json as _json
+    from datetime import datetime
+
     report_path = Path.home() / ".mib" / "agents" / agent / "last_report.json"
     try:
-        data = {
-            "health_score": report.health_score,
-            "coherence_score": report.coherence_score,
-            "pending_conflicts": report.pending_conflicts,
-            "promotions_available": report.promotions_available,
-        }
+        if report is not None:
+            data = {
+                "health_score": report.health_score,
+                "coherence_score": report.coherence_score,
+                "pending_conflicts": report.pending_conflicts,
+                "promotions_available": report.promotions_available,
+                "pipeline_error": False,
+                "updated_at": datetime.now().isoformat(timespec="seconds"),
+            }
+        else:
+            # Preserve the previous scores when possible — only flip the flag
+            previous: dict = {}
+            if report_path.exists():
+                try:
+                    previous = _json.loads(report_path.read_text(encoding="utf-8"))
+                except Exception:
+                    previous = {}
+            data = {
+                **previous,
+                "pipeline_error": True,
+                "pipeline_error_message": (error or "")[:300],
+                "updated_at": datetime.now().isoformat(timespec="seconds"),
+            }
         safe_write_text(report_path, _json.dumps(data))
-    except Exception:
-        pass
+    except Exception as exc:
+        from mib.utils.logging import log_error
+        log_error("cli:write_last_report", agent, exc)
 
 
 # ── hook ─────────────────────────────────────────────────────────────────────
@@ -802,6 +847,12 @@ def hook_session_end(agent: str, transcript: str):
         )
     except Exception as exc:
         _log_hook_error("session-end", agent, exc)
+        # Surface the failure to the status bar so the user sees something
+        # changed — instead of silently leaving stale scores in place.
+        try:
+            _write_last_report(agent, report=None, error=f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
 
 
 # ── status-line ──────────────────────────────────────────────────────────────
@@ -828,7 +879,10 @@ def status_line(agent: str):
         warn_str = (" " + " ".join(warns)) if warns else ""
 
         llm = "" if os.environ.get("ANTHROPIC_API_KEY") else " [local]"
-        print(f"MIB {h_color}H:{h}{reset} {c_color}C:{c}{reset}{warn_str}{llm}", flush=True)
+        import sys
+        line = f"MIB {h_color}H:{h}{reset} {c_color}C:{c}{reset}{warn_str}{llm}"
+        sys.stdout.buffer.write((line + "\n").encode("utf-8"))
+        sys.stdout.buffer.flush()
     except Exception as exc:
         from mib.utils.logging import log_error
         log_error("status-line", agent, exc)
@@ -1003,7 +1057,7 @@ def set_statusbar(agent: str, editor: str):
             "MIB context is injected via copilot-instructions.md instead.[/dim]"
         )
 
-    console.print(f"[dim]Status bar shows: MIB H:XX C:XX | ctx[bar XX%][/dim]")
+    console.print("[dim]Status bar shows: MIB H:XX C:XX | ctx[bar XX%][/dim]")
     console.print("[dim]Restart your editor to apply.[/dim]")
 
 
@@ -1126,8 +1180,8 @@ def copilot_sync(agent: str, transcript: str):
     if not instructions_path.parent.exists():
         console.print(
             "[yellow]![/yellow] No .github/ directory found in the current folder.\n"
-            f"  Run this command from your project root, or create .github/ first.\n"
-            f"  Skipping copilot-instructions.md update."
+            "  Run this command from your project root, or create .github/ first.\n"
+            "  Skipping copilot-instructions.md update."
         )
         return
 
@@ -1176,6 +1230,7 @@ def fork(name: str, agent: str):
     shutil.copytree(src_dir, dst_dir)
 
     # Write origin marker
+    from datetime import date
     from mib.utils.atomic import safe_write_text
     import yaml as _yaml
     origin = {
@@ -1233,7 +1288,7 @@ def merge(name: str, agent: str):
     console.print(f"[dim]Merging [bold]{name}[/bold] → [bold]{agent}[/bold]...[/dim]")
     summary = merge_fork(target_store, fork_dir, origin_snap_dir)
 
-    console.print(f"[green]✓[/green] Merge complete")
+    console.print("[green]✓[/green] Merge complete")
     console.print(
         f"  added:        {summary['added']}\n"
         f"  auto-resolved:{summary['auto_resolved']}\n"

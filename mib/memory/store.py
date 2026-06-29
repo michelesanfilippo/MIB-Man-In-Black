@@ -18,7 +18,7 @@ from mib.config import load_config as _load_config
 from mib.conflict.detector import get_detector
 from mib.core.models import (
     MemoryEntry, ArchivedEntry, MemoryType, ArchiveReason,
-    DECAY_RATES, ARCHIVE_TTL, CONFIDENCE_MIN, ConflictResolution, ConflictRef,
+    DECAY_RATES, ARCHIVE_TTL, CONFIDENCE_MIN, ConflictRef,
     Petition, PetitionStatus,
 )
 
@@ -396,7 +396,7 @@ class MemoryStore:
         if cfg.inject_identity_axes:
             axes_lines = self._build_identity_axes_section()
             if axes_lines:
-                axes_chars = sum(len(l) + 1 for l in axes_lines)
+                axes_chars = sum(len(line) + 1 for line in axes_lines)
                 if chars_used + axes_chars <= token_budget_chars:
                     lines.extend(axes_lines)
                     chars_used += axes_chars
@@ -420,7 +420,7 @@ class MemoryStore:
                 else:
                     section_lines.append(f"  - {e.content}  (conf:{e.confidence:.2f}{sessions_label})")
 
-            section_chars = sum(len(l) + 1 for l in section_lines)
+            section_chars = sum(len(line) + 1 for line in section_lines)
             if chars_used + section_chars > token_budget_chars:
                 break
 
@@ -430,7 +430,7 @@ class MemoryStore:
         # Optional: [MIB_COUNCIL] — pending petitions, cap 3
         council_lines = self._build_council_section()
         if council_lines:
-            council_chars = sum(len(l) + 1 for l in council_lines)
+            council_chars = sum(len(line) + 1 for line in council_lines)
             if chars_used + council_chars <= token_budget_chars:
                 lines.extend(council_lines)
 
@@ -744,12 +744,10 @@ class MemoryStore:
 
         Events that failed privacy clearing (privacy_cleared=False) are dropped.
         """
-        from mib.core.models import Event as EventModel
 
         if not events:
             return
 
-        today = date.today()
         # Build a lookup of existing entries per type for fast dedup
         existing_map: dict[MemoryType, dict[str, MemoryEntry]] = {}
         for mem_type in MemoryType:

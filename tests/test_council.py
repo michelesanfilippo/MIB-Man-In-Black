@@ -7,13 +7,12 @@ AC (from appunti-MIB-subtasks.md F6-I2-T7):
 """
 from __future__ import annotations
 import tempfile
-from datetime import date, timedelta
+from datetime import date
 from pathlib import Path
 
-import pytest
 
 from mib.core.models import (
-    ArchiveReason, MemoryEntry, MemoryType, PetitionStatus,
+    MemoryType, PetitionStatus,
 )
 from mib.memory.store import MemoryStore
 from mib.neuralyzer.neuralyzer import Neuralyzer
@@ -74,7 +73,7 @@ class TestNeuralyzatorPetition:
             conf_a=0.80, conf_b=0.75,
         )
         nz = Neuralyzer(store)
-        result = nz.run(dry_run=False)
+        nz.run(dry_run=False)
 
         # Neither entry archived
         active_ids = {e.id for e in store.all_active()}
@@ -117,7 +116,6 @@ class TestNeuralyzatorPetition:
 
 class TestPetitionPersistence:
     def test_load_save_round_trip(self):
-        from mib.core.models import Petition
         store = _store()
         a = make_entry("e1", MemoryType.KNOWLEDGE, "content A")
         b = make_entry("e2", MemoryType.KNOWLEDGE, "content B")
@@ -179,7 +177,7 @@ class TestCouncilInjection:
 
         injection = store.build_context_injection()
         # At most 3 council lines (each starts with "  - pet-")
-        council_lines = [l for l in injection.splitlines() if l.strip().startswith("- pet-")]
+        council_lines = [line for line in injection.splitlines() if line.strip().startswith("- pet-")]
         assert len(council_lines) <= 3
 
 

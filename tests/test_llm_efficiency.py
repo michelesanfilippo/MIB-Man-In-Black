@@ -8,20 +8,17 @@ Tests for Fase 3 — LLM efficiency:
 from __future__ import annotations
 import json
 import os
-import tempfile
 from datetime import date
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
 
-from mib.config import MibConfig, load_config, reload_config, save_config, get_model, DEFAULT_MODEL
+from mib.config import MibConfig, reload_config, save_config, get_model, DEFAULT_MODEL
 from mib.core.models import Event, MemoryType, SignalType
 from mib.extraction.extractor import _strip_noise, _privacy_filter, extract_events
-from mib.providers.ollama import OllamaClient, _Content, _Response
+from mib.providers.ollama import OllamaClient, _Response
 from mib.utils.llm_retry import llm_retry, _is_retryable
-from tests.conftest import null_llm
 
 
 # ── F3-I1: MibConfig ─────────────────────────────────────────────────────────
@@ -100,7 +97,10 @@ class TestRegexPreFilter:
         assert "john.doe@example.com" not in result
 
     def test_strip_noise_redacts_anthropic_key(self):
-        text = "export ANTHROPIC_API_KEY=sk-ant-api03-abcdef12345678901234"
+        # Real Anthropic keys are 95+ chars; the regex requires 40+ chars
+        # after the sk-ant- prefix to avoid flagging short identifiers.
+        key_body = "abcd" * 12  # 48 chars
+        text = f"export ANTHROPIC_API_KEY=sk-ant-api03-{key_body}"
         result = _strip_noise(text)
         assert "sk-ant-api03" not in result
 
@@ -124,8 +124,10 @@ class TestRegexPreFilter:
             msgs = kwargs.get("messages", [])
             if msgs:
                 seen_prompts.append(msgs[0].get("content", ""))
-            mc = MagicMock(); mc.text = "[]"
-            mr = MagicMock(); mr.content = [mc]
+            mc = MagicMock()
+            mc.text = "[]"
+            mr = MagicMock()
+            mr.content = [mc]
             return mr
 
         llm = MagicMock()
