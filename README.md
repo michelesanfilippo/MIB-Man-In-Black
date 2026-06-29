@@ -70,6 +70,8 @@ Events → Knowledge → Patterns → Identity
 
 MIB gives its best in the long run and performs really good after long sessions.
 
+![MIB demo — final state](docs/demo.svg)
+
 ---
 
 ## Where it fits
