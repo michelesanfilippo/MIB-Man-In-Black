@@ -359,3 +359,29 @@ def test_restore_missing_snapshot(runner, home):
     result = runner.invoke(main, ["restore", "--date", "2020-01-01"])
     assert result.exit_code != 0
     assert "not found" in result.output.lower() or "Snapshot" in result.output
+
+
+# ── setup suggests doctor ─────────────────────────────────────────────────────
+
+def test_setup_suggests_doctor(runner, home):
+    result = runner.invoke(main, ["setup"], input="skip\nn\nn\n")
+    assert result.exit_code == 0
+    assert "doctor" in result.output
+
+
+# ── session_end lock timeout message ──────────────────────────────────────────
+
+def test_session_end_lock_timeout_raises_clear_message(home):
+    from mib.core.engine import MIB
+    import pytest
+
+    mib = MIB(agent="user", base_dir=home / ".mib", llm_client=None)
+    (home / ".mib" / "agents" / "user").mkdir(parents=True, exist_ok=True)
+
+    # Mock file_lock to raise TimeoutError directly — avoids platform-specific
+    # threading/fcntl issues while still covering the except branch in engine.py
+    with patch("mib.core.engine.file_lock", side_effect=TimeoutError("lock busy")):
+        with pytest.raises(TimeoutError) as exc_info:
+            mib.session_end(events=[], session_transcript="")
+
+    assert "MIB could not acquire" in str(exc_info.value)
