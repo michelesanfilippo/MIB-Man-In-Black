@@ -21,17 +21,32 @@ classifiers = [
 dependencies = [
     "pyyaml>=6.0",
     "click>=8.1",
-    "anthropic>=0.25",
     "pydantic>=2.0",
     "rich>=13.0",
 ]
 
 [project.optional-dependencies]
+# Cloud / API providers — opt-in, not required for local-only use
+anthropic = [
+    "anthropic>=0.25",
+]
+bedrock = [
+    "anthropic>=0.25",
+]
+# Local providers ship inside the package (mib/providers/ollama.py uses urllib)
+# but the [ollama] extra exists so installers can express intent explicitly.
+ollama = []
+all = [
+    "anthropic>=0.25",
+    "sentence-transformers>=3.0",
+    "mcp>=1.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
     "pytest-cov>=5.0",
     "ruff>=0.4",
+    "anthropic>=0.25",
 ]
 mcp = [
     "mcp>=1.0",
