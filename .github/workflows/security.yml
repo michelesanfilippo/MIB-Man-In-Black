@@ -43,13 +43,21 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install project dependencies into a venv
+      - name: Install dependencies (without the local package)
         run: |
-          python -m venv .audit-venv
-          .audit-venv/bin/pip install --upgrade pip
-          .audit-venv/bin/pip install -e ".[dev]"
-          .audit-venv/bin/pip install pip-audit
-      - name: Run pip-audit on installed dependencies
-        # `--skip-editable` excludes the local editable install of mib-neuralyzer
-        # (not published to PyPI). Only third-party deps are audited.
-        run: .audit-venv/bin/pip-audit --strict --skip-editable
+          pip install --upgrade pip
+          # Install only the declared dependencies, not the local editable package.
+          # This way pip-audit sees only PyPI-published packages and can audit them.
+          pip install $(python -c "
+          import tomllib, sys
+          with open('pyproject.toml','rb') as f:
+              t = tomllib.load(f)
+          deps = t['project']['dependencies']
+          extras = t['project'].get('optional-dependencies',{})
+          all_deps = deps + extras.get('dev',[])
+          # drop the local package reference if any
+          all_deps = [d for d in all_deps if 'mib' not in d.lower()]
+          print(' '.join(all_deps))
+          ")
+      - name: Run pip-audit
+        run: pip-audit --strict
