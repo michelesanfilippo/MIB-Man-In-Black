@@ -941,10 +941,11 @@ def set_statusbar(agent: str, editor: str):
     else:
         script_path = scripts_dir / "statusbar.sh"
         content = _STATUSBAR_SH.replace("MIB_AGENT", agent)
-        script_path.chmod(0o755)
         command = str(script_path)
 
     script_path.write_text(content, encoding="utf-8")
+    if not is_windows:
+        script_path.chmod(0o755)
     console.print(f"[green]✓[/green] Script written to [dim]{script_path}[/dim]")
 
     # Detect editor if auto
