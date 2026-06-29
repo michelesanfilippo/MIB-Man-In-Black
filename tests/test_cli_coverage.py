@@ -214,6 +214,28 @@ def test_install_copilot_creates_settings(runner, home):
     assert "Stop" in data["hooks"]
 
 
+def test_install_copilot_writes_instructions_when_github_exists(runner, home, tmp_path):
+    _init(runner, home)
+    fake_cwd = tmp_path / "proj"
+    (fake_cwd / ".github").mkdir(parents=True)
+    with patch("mib.cli.Path.cwd", return_value=fake_cwd):
+        result = runner.invoke(main, ["install", "--hook", "copilot"])
+    assert result.exit_code == 0
+    instructions = fake_cwd / ".github" / "copilot-instructions.md"
+    assert instructions.exists(), "copilot-instructions.md must be written at install time"
+    assert "MIB DNA" in instructions.read_text()
+
+
+def test_install_copilot_warns_when_no_github_dir(runner, home, tmp_path):
+    _init(runner, home)
+    fake_cwd = tmp_path / "nongit"
+    fake_cwd.mkdir()
+    with patch("mib.cli.Path.cwd", return_value=fake_cwd):
+        result = runner.invoke(main, ["install", "--hook", "copilot"])
+    assert result.exit_code == 0
+    assert "copilot-sync" in result.output
+
+
 # ── set-statusbar ─────────────────────────────────────────────────────────────
 
 def test_set_statusbar_claude_editor(runner, home):

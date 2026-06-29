@@ -1060,6 +1060,23 @@ def _install_copilot(agent: str):
     safe_write_text(settings_path, json.dumps(existing, indent=2))
     console.print(f"[green]✓[/green] MIB hooks installed in [dim]{settings_path}[/dim]")
 
+    # Write the DNA to copilot-instructions.md immediately so the agent has
+    # context from the very first session — no manual copilot-sync required.
+    instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
+    if instructions_path.parent.exists():
+        m = _get_mib(agent)
+        ctx = m.inject_context()
+        safe_write_text(
+            instructions_path,
+            f"<!-- MIB DNA — auto-updated by `mib copilot-sync` -->\n{ctx}\n",
+        )
+        console.print(f"[green]✓[/green] DNA written to [dim]{instructions_path}[/dim]")
+    else:
+        console.print(
+            "[yellow]![/yellow] No [bold].github/[/bold] directory found here.\n"
+            "  Run [bold]mib copilot-sync[/bold] from your project root to inject the DNA."
+        )
+
 
 # ── copilot-sync ──────────────────────────────────────────────────────────────
 

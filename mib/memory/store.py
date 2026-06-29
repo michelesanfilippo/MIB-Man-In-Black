@@ -422,6 +422,21 @@ class MemoryStore:
 
             section_chars = sum(len(line) + 1 for line in section_lines)
             if chars_used + section_chars > token_budget_chars:
+                # Fit as many entry lines as the remaining budget allows so the
+                # agent always gets at least the highest-confidence entries
+                # rather than an empty injection when one section is oversized.
+                available = token_budget_chars - chars_used
+                partial: list[str] = [section_lines[0]]  # always include header
+                used = len(section_lines[0]) + 1
+                for entry_line in section_lines[1:]:
+                    cost = len(entry_line) + 1
+                    if used + cost > available:
+                        break
+                    partial.append(entry_line)
+                    used += cost
+                if len(partial) > 1:  # header + at least one entry
+                    lines.extend(partial)
+                    chars_used += used
                 break
 
             lines.extend(section_lines)
