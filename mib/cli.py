@@ -423,6 +423,11 @@ def help_cmd():
             ("mib hook stop --agent NAME",          "Stop: buffer reinforcements (no disk I/O)"),
             ("mib hook session-end --agent NAME",   "SessionEnd: full pipeline — decay, promote, learn"),
         ]),
+        ("Fork / merge", [
+            ("mib fork NAME [--agent SRC]",              "Fork an agent's DNA into a new named profile"),
+            ("mib merge NAME [--agent TARGET]",           "3-way merge fork back into parent agent"),
+            ("mib delete NAME",                           "Snapshot and delete a fork"),
+        ]),
         ("Advanced", [
             ("mib serve [--agent NAME]",       "Start MIB as an MCP server — Claude calls tools in-session (requires mib[mcp])"),
             ("mib status-line [--agent NAME]", "Emit a single status line for custom status bar scripts"),
@@ -1126,6 +1131,148 @@ def copilot_sync(agent: str, transcript: str):
         console.print(f"[yellow]  {report.pending_conflicts} unresolved conflict(s) — run [bold]mib neuralyze[/bold] to resolve.[/yellow]")
     if report.promotions_available:
         console.print(f"[dim]  {report.promotions_available} promotion(s) ready — will apply on next neuralyze.[/dim]")
+
+
+# ── fork / merge / delete ────────────────────────────────────────────────────
+
+@main.command()
+@click.argument("name")
+@click.option("--agent", default="user", help="Source agent to fork from (default: user)")
+def fork(name: str, agent: str):
+    """Fork an agent's DNA into a new named profile.
+
+    \b
+    Creates ~/.mib/agents/<name>/ as a deep copy of <agent>.
+    An origin.yaml marker records the parent agent and fork date.
+    Use `mib merge <name>` to reconcile changes back.
+
+    Example: mib fork project-x
+    """
+    import shutil
+
+    base_dir = Path.home() / ".mib" / "agents"
+    src_dir  = base_dir / agent
+    dst_dir  = base_dir / name
+
+    if not src_dir.exists():
+        console.print(f"[red]Agent '{agent}' not found at {src_dir}[/red]")
+        raise SystemExit(1)
+    if dst_dir.exists():
+        console.print(f"[red]Fork '{name}' already exists at {dst_dir}[/red]")
+        console.print("[dim]Use a different name or run [bold]mib delete[/bold] first.[/dim]")
+        raise SystemExit(1)
+
+    shutil.copytree(src_dir, dst_dir)
+
+    # Write origin marker
+    from mib.utils.atomic import safe_write_text
+    import yaml as _yaml
+    origin = {
+        "parent_agent": agent,
+        "forked_at": date.today().isoformat(),
+    }
+    safe_write_text(dst_dir / "origin.yaml", _yaml.dump(origin))
+
+    # Store a snapshot of the base state for 3-way merge
+    origin_snap_dir = dst_dir / "_origin_snapshot"
+    shutil.copytree(src_dir, origin_snap_dir)
+
+    console.print(f"[green]✓[/green] Forked [bold]{agent}[/bold] → [bold]{name}[/bold]")
+    console.print(f"[dim]  Fork path:   {dst_dir}[/dim]")
+    console.print(f"[dim]  Parent:      {agent}[/dim]")
+    console.print(f"[dim]  Forked on:   {date.today()}[/dim]")
+
+
+@main.command()
+@click.argument("name")
+@click.option("--agent", default="user", help="Target agent to merge into (default: user)")
+def merge(name: str, agent: str):
+    """Merge a fork's DNA back into the parent agent.
+
+    \b
+    Performs a 3-way merge (base, current, fork):
+      - New entries in fork are added to current
+      - Diverged entries with gap > 0.10 are auto-resolved (higher conf wins)
+      - Diverged entries with gap ≤ 0.10 escalate to a MIB Council petition
+
+    Example: mib merge project-x
+    """
+    base_dir   = Path.home() / ".mib" / "agents"
+    fork_dir   = base_dir / name
+    target_dir = base_dir / agent
+
+    if not fork_dir.exists():
+        console.print(f"[red]Fork '{name}' not found at {fork_dir}[/red]")
+        raise SystemExit(1)
+    if not target_dir.exists():
+        console.print(f"[red]Agent '{agent}' not found at {target_dir}[/red]")
+        raise SystemExit(1)
+
+    origin_snap_dir = fork_dir / "_origin_snapshot"
+    if not origin_snap_dir.exists():
+        console.print(
+            f"[yellow]![/yellow] No origin snapshot found in fork '{name}'.\n"
+            "[dim]Cannot perform 3-way merge — falling back is unsafe. Aborting.[/dim]"
+        )
+        raise SystemExit(1)
+
+    target_store = MIB(agent=agent, base_dir=base_dir.parent, llm_client=None).store
+
+    from mib.merge.strategy import merge_fork
+    console.print(f"[dim]Merging [bold]{name}[/bold] → [bold]{agent}[/bold]...[/dim]")
+    summary = merge_fork(target_store, fork_dir, origin_snap_dir)
+
+    console.print(f"[green]✓[/green] Merge complete")
+    console.print(
+        f"  added:        {summary['added']}\n"
+        f"  auto-resolved:{summary['auto_resolved']}\n"
+        f"  conflicts:    {summary['conflicts']}  (petitions created)"
+    )
+    if summary["conflicts"]:
+        console.print(
+            f"[yellow]  {summary['conflicts']} conflict(s) escalated to MIB Council "
+            f"— run [bold]mib status[/bold] to review.[/yellow]"
+        )
+
+
+@main.command("delete")
+@click.argument("name")
+@click.option("--agent", default="user", help="Source agent the fork was created from")
+def delete_fork(name: str, agent: str):
+    """Delete a fork after snapshotting it.
+
+    \b
+    Before deletion, creates a snapshot in ~/.mib/snapshots/ so the fork
+    can be recovered if needed.
+
+    Example: mib delete project-x
+    """
+    import shutil
+
+    base_dir = Path.home() / ".mib" / "agents"
+    fork_dir = base_dir / name
+
+    if not fork_dir.exists():
+        console.print(f"[red]Fork '{name}' not found at {fork_dir}[/red]")
+        raise SystemExit(1)
+
+    if not click.confirm(
+        f"Delete fork '{name}'? A snapshot will be saved first.",
+        default=False,
+    ):
+        console.print("[yellow]Aborted.[/yellow]")
+        return
+
+    # Snapshot before deletion
+    from mib.utils.snapshot import create_snapshot
+    snap = create_snapshot(fork_dir)
+    if snap:
+        console.print(f"[dim]Snapshot saved: {snap}[/dim]")
+    else:
+        console.print("[yellow]![/yellow] Snapshot failed — proceeding with deletion anyway.")
+
+    shutil.rmtree(fork_dir)
+    console.print(f"[green]✓[/green] Fork [bold]{name}[/bold] deleted.")
 
 
 # ── resolve (MIB Council) ────────────────────────────────────────────────────
