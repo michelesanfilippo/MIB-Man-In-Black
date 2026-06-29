@@ -57,6 +57,19 @@ Releases are tagged from `main` via `.github/workflows/release.yml`. Patch
 versions auto-bump on merge to `main`. Minor and major bumps are done
 manually by editing `pyproject.toml`.
 
+## Regenerating the SVG assets
+
+Both `docs/banner.svg` and `docs/demo.svg` are generated from the source code.
+Regenerate them after relevant changes:
+
+```bash
+python scripts/render_banner_svg.py   # README header banner (gradient colours)
+python scripts/render_demo_svg.py     # demo final-state snapshot
+```
+
+Both scripts use Rich's built-in `Console.save_svg` — no external tools, no
+Node.js required. Commit the regenerated files alongside the code change.
+
 ## Reporting a security issue
 
 Do not open a public issue. Email the maintainer (see `pyproject.toml`).

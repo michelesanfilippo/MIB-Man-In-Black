@@ -8,12 +8,10 @@ import tempfile
 from datetime import date, timedelta
 from pathlib import Path
 
-import pytest
 import yaml
 
 from mib.core.models import (
-    MemoryEntry, MemoryType, SignalType, ArchivedEntry, ArchiveReason,
-    ConflictRef, ConflictResolution,
+    MemoryEntry, MemoryType, ConflictRef,
 )
 from mib.memory.store import MemoryStore, _entries_conflict
 

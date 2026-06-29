@@ -20,7 +20,7 @@ import yaml
 
 from mib.core.engine import MIB
 from mib.core.models import (
-    ArchiveReason, ConflictRef, Event, HealthReport,
+    Event, HealthReport,
     MemoryEntry, MemoryType, SignalType,
 )
 from mib.memory.store import MemoryStore
@@ -234,22 +234,32 @@ class TestNeuralyzer:
         assert len(store.by_type(MemoryType.KNOWLEDGE)) == 0
 
     def test_neuralyzer_shadow_hold_marks_not_archives(self):
+        """
+        shadow_hold is now randomised (~10% rate, seeded by session count).
+        With 100 low-confidence entries we expect at least 1 to be held back.
+        We verify that shadow_hold entries remain active while the rest are archived.
+        """
         store = _store()
-        # 10 low-confidence entries → every 10th (index 9) gets shadow_hold
         entries = [
             _entry(f"k-{i}", MemoryType.KNOWLEDGE, f"entry {i}", confidence=0.40)
-            for i in range(10)
+            for i in range(100)
         ]
         store.save_entries(MemoryType.KNOWLEDGE, entries)
 
         n = Neuralyzer(store)
         n.run(dry_run=False)
 
-        # 9 archived, 1 kept with shadow_hold=True
         active = store.by_type(MemoryType.KNOWLEDGE)
-        assert len(active) == 1
-        assert active[0].shadow_hold is True
-        assert store.archive_count() == 9
+        archived_count = store.archive_count()
+
+        # Every active entry must have shadow_hold=True
+        for e in active:
+            assert e.shadow_hold is True, f"Active entry {e.id} must have shadow_hold=True"
+
+        # Total = active (shadow) + archived
+        assert len(active) + archived_count == 100
+        # At least 1 shadow_hold at 10% rate over 100 entries (statistically guaranteed)
+        assert len(active) >= 1
 
 
 # ── Scenario C: full session via MIB engine ───────────────────────────────────

@@ -7,8 +7,7 @@ dedup behaviour in ingest_events, and privacy filter logic.
 """
 import json
 from datetime import date
-from unittest.mock import MagicMock, patch
-import pytest
+from unittest.mock import MagicMock
 
 from mib.core.models import Event, MemoryType, SignalType
 from mib.extraction.extractor import (

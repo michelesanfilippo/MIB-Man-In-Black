@@ -12,10 +12,9 @@ import tempfile
 from datetime import date
 from pathlib import Path
 
-import pytest
 
-from mib.core.models import MemoryType, PetitionStatus
-from mib.memory.store import MemoryStore, TYPE_FILES
+from mib.core.models import MemoryType
+from mib.memory.store import MemoryStore
 from mib.merge.strategy import merge_fork
 from tests.conftest import make_entry
 
@@ -221,7 +220,7 @@ class TestDeleteFork:
         assert not fork_dir.exists(), "Fork directory should be removed after delete"
 
     def test_delete_creates_snapshot_before_removal(self):
-        from mib.utils.snapshot import create_snapshot, _snapshots_dir
+        from mib.utils.snapshot import create_snapshot
         base = Path(tempfile.mkdtemp())
         src_dir  = _agent_dir(base, "user")
         fork_dir = _do_fork(src_dir, "fork-snap", base)

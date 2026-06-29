@@ -9,11 +9,16 @@ from typing import Optional
 
 
 def read_hook_payload() -> dict:
-    """Read the JSON payload Claude Code pipes to hook commands via stdin."""
+    """Read the JSON payload Claude Code pipes to hook commands via stdin.
+
+    The payload is read in full — large `cwd`, `transcript_path` or embedded
+    MCP metadata can easily exceed a few KB, so capping the read truncates
+    valid JSON and breaks downstream parsing.
+    """
     try:
         if not sys.stdin.isatty():
-            raw = sys.stdin.read(4096)
-            if raw.strip():
+            raw = sys.stdin.read()
+            if raw and raw.strip():
                 return json.loads(raw)
     except Exception:
         pass

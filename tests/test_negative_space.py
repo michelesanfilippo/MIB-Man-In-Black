@@ -9,9 +9,8 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-import pytest
 
-from mib.core.models import MemoryEntry, MemoryType, Event, SignalType
+from mib.core.models import MemoryType, Event
 from mib.memory.store import MemoryStore
 from tests.conftest import make_entry, make_event
 

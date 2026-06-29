@@ -3,15 +3,12 @@ Tests for mib.doctor.checks — each check has at least one PASS + one FAIL/WARN
 """
 from __future__ import annotations
 import json
-import tempfile
-from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 import yaml
 
-from mib.core.models import MemoryEntry, MemoryType
+from mib.core.models import MemoryType
 from mib.doctor.checks import (
     check_hooks_installed,
     check_model_reachable,

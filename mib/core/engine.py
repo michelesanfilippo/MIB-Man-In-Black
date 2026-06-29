@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
-from mib.core.models import Event, HealthReport, MemoryType
+from mib.core.models import Event, HealthReport
+from mib.core.protocols import LLMClient
 from mib.config import get_model as _get_model
 from mib.memory.store import MemoryStore
 from mib.trigger.scorer import TriggerScorer
@@ -32,7 +33,7 @@ class MIB:
         self,
         agent: str = "user",
         base_dir: Optional[Path] = None,
-        llm_client=None,
+        llm_client: Optional[LLMClient] = None,
     ):
         self.agent = agent
         self.base_dir = base_dir or Path.home() / ".mib"
@@ -159,8 +160,9 @@ class MIB:
         try:
             from mib.utils.snapshot import maybe_snapshot_async
             maybe_snapshot_async(self.store.path)
-        except Exception:
-            pass
+        except Exception as exc:
+            from mib.utils.logging import log_error
+            log_error("engine:snapshot", self.agent, exc)
 
         # 13. Advance and expire pending petitions
         self.store.expire_old_petitions()
@@ -205,7 +207,8 @@ ARCHIVED ENTRIES:
                 max_tokens=200,
                 messages=[{"role": "user", "content": prompt}],
             )
-            import json, re
+            import json
+            import re
             raw = response.content[0].text.strip()
             match = re.search(r"\[[\s\S]*\]", raw)
             if not match:
@@ -213,7 +216,9 @@ ARCHIVED ENTRIES:
             ids = json.loads(match.group())
             id_set = set(ids)
             return [e for e in candidates if e.original_id in id_set][:5]
-        except Exception:
+        except Exception as exc:
+            from mib.utils.logging import log_error
+            log_error("engine:semantic_recall", self.agent, exc)
             return []
 
     _AUTO_REINFORCE_PROMPT = """\
@@ -254,7 +259,8 @@ SESSION TRANSCRIPT (last 3000 chars):
                 max_tokens=300,
                 messages=[{"role": "user", "content": prompt}],
             )
-            import json, re
+            import json
+            import re
             raw = response.content[0].text.strip()
             match = re.search(r"\[[\s\S]*\]", raw)
             if not match:
@@ -263,8 +269,9 @@ SESSION TRANSCRIPT (last 3000 chars):
             if ids:
                 buffer = {entry_id: 0.04 for entry_id in ids if isinstance(entry_id, str)}
                 self.store.apply_reinforcements(buffer)
-        except Exception:
-            pass
+        except Exception as exc:
+            from mib.utils.logging import log_error
+            log_error("engine:auto_reinforce", self.agent, exc)
 
     # ── Direct API ────────────────────────────────────────────────────────────
 

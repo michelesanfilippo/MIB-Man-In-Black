@@ -15,7 +15,7 @@ from functools import lru_cache
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    import numpy as np
+    pass
 
 _MODEL_NAME = "all-MiniLM-L6-v2"
 _model = None  # lazy-loaded singleton

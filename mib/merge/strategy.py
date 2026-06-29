@@ -31,8 +31,7 @@ from typing import TYPE_CHECKING
 import yaml
 
 from mib.core.models import (
-    ArchiveReason, MemoryEntry, MemoryType, ConflictRef,
-    CONFIDENCE_MIN,
+    MemoryEntry, MemoryType, ConflictRef,
 )
 from mib.memory.store import MemoryStore, TYPE_FILES
 

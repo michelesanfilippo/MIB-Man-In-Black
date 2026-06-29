@@ -9,11 +9,13 @@
 [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-red.svg)]()
-[![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-purple.svg)]()
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-black.svg)]()
 [![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-compatible-blue.svg)]()
 
 *Agents don't get smarter by remembering more. They get smarter by remembering better.*
+*Less memory = better work*
+
 
 </div>
 
@@ -34,10 +36,6 @@ Events → Knowledge → Patterns → Identity
           (Identity filters new events)
 ```
 
-
-**Simple demo example:**
-![MIB demo — final state](docs/demo.svg)
-
 ---
 
 ## Where it fits
@@ -47,7 +45,7 @@ Events → Knowledge → Patterns → Identity
 | **Caveman** | Inside the session | Manages the active context window |
 | **Headroom** | Every API call | Compresses tokens per request |
 | **Ponytail** | Inside the session | Context window compression |
-| **Others** | ... | ... |
+| **OTHERS..** | ... | ... |
 | **MIB** | **Between sessions** | Curates persistent memory, builds identity |
 
 MIB is **orthogonal** to all three. Use them together.
@@ -86,7 +84,7 @@ Every entry has a type-specific decay rate. Knowledge fades if not reinforced. I
 confidence(t) = confidence₀ · e^(-λ_type · Δt) + reinforcement_bonus
 ```
 
-Reinforcement is automatic: at `SessionEnd`, MIB uses LLM to match transcript content against active entries and restarts their decay clock — no manual annotation required.
+Reinforcement is automatic: at `SessionEnd`, MIB uses Haiku to match transcript content against active entries and restarts their decay clock — no manual annotation required.
 
 ### Conflict detection and resolution
 
@@ -122,7 +120,7 @@ A configurable token budget cap (default ~1500 tokens) prevents the DNA from blo
 
 ### Semantic recall (ACR)
 
-Nothing is permanently deleted. Archived entries carry `recall_triggers` for keyword-based recall. When the session topic is provided, MIB first attempts keyword matching; if that finds nothing, it uses LLM for semantic matching against the archive. Only entries relevant to the current topic are re-injected.
+Nothing is permanently deleted. Archived entries carry `recall_triggers` for keyword-based recall. When the session topic is provided, MIB first attempts keyword matching; if that finds nothing, it uses Haiku for semantic matching against the archive. Only entries relevant to the current topic are re-injected.
 
 ### Adaptive calibration (mib learn)
 
@@ -136,6 +134,8 @@ Every 10th archival decision is held as `shadow_hold`. After 5 sessions, MIB che
 
 ## Token savings
 
+Measured against naive append-only memory (all entries injected flat, no curation):
+
 **Gross injection savings** (context tokens at SessionStart):
 
 | Horizon | Naive inject/session | MIB inject/session | MIB overhead/session¹ | Net saving/session |
@@ -148,7 +148,7 @@ Every 10th archival decision is held as `shadow_hold`. After 5 sessions, MIB che
 
 The gap compounds over time because naive memory grows unboundedly while MIB keeps DNA at a stable size.
 
-> ¹ MIB overhead = LLM calls during `session_end` (extraction, privacy filter, auto-reinforce, identity inference). Measured with `TokenCountingLLM` wrapper; ~800 tokens/session average on a typical transcript. Break-even: ~3 sessions.
+> ¹ MIB overhead = Haiku LLM calls during `session_end` (extraction, privacy filter, auto-reinforce, identity inference). Measured with `TokenCountingLLM` wrapper; ~800 tokens/session average on a typical transcript. Break-even: ~3 sessions.
 >
 > Token model: 1 token = 4 chars. Naive baseline = flat append-only dump, no ordering, no curation.  
 > Run `pytest benchmarks/bench_token_savings.py -v -s` to reproduce on your machine.
@@ -157,16 +157,40 @@ The gap compounds over time because naive memory grows unboundedly while MIB kee
 
 ## Benchmark results
 
-| Metric | Without MIB | With MIB |
-|---|---|---|
-| Truth accuracy | **up to 80%** | **100%** |
-| Contradiction rate | N/A | **-20%** contradictions |
-| Expected agent corrections (Coherence) | 80% | **64%** (-16%) |
-| DNA size vs naive | baseline | **-60% entries** |
-| Identity resilience vs low-conf contradiction | N/A | **100%** |
-| Token savings at day 180 | baseline | **up to 94%** |
+> **Honest disclosure first.** The numbers below come from synthetic, scripted
+> scenarios — not from a live, blind A/B against real production agents. They
+> measure MIB's *internal mechanics* (decay, conflict resolution, archive
+> recall, token footprint at injection time) against a naïve append-only
+> baseline implemented in the same harness. The LLM-driven steps are either
+> mocked (token-savings benchmark) or driven by deterministic small-model
+> stubs. Re-run them yourself with `pytest benchmarks/ -v -s` — the harness
+> is the only source of truth.
 
-Less infos into context window but better experience. Less contradictions, more coherence, more tokens saved.
+| Metric | Naïve baseline | MIB (same harness) |
+|---|---|---|
+| Truth accuracy (scripted contradiction test) | up to 80% | **100%** |
+| Contradictions surviving 1 session | reference | **−20%** |
+| Coherence error rate (severity-weighted, scripted) | 80% | **64%** (−16 pts) |
+| DNA size after 180 sessions | reference | **−60% entries** |
+| Identity resilience vs low-conf contradiction | n/a | **100%** |
+| Injection-time tokens at day 180 | reference | **up to 98%** smaller |
+
+**What "up to" means.** It's the best case observed on a single seed of the
+scripted scenario. Worst-case savings on a 30-day horizon are around 24%
+(break-even is ~3 sessions). The numbers are reproducible — they're not
+cherry-picked from a single run, but they are scenario-specific.
+
+**What's measured and what isn't.**
+
+- ✅ **Injection-time tokens** — actual `len() / 4` on the rendered DNA blob.
+- ✅ **DNA size** — entry counts in the YAML store.
+- ✅ **Conflict / coherence math** — runs against deterministic fixtures.
+- ⚠️ **LLM call cost** — the token-savings bench mocks the LLM
+  (`TokenCountingLLM`) so the ~800-token overhead figure is a model, not a
+  measurement. The pipeline does run end-to-end; only the model response is
+  synthetic.
+- ❌ **End-user agent quality** — *not* measured here. MIB curates memory;
+  whether your downstream agent answers better is a separate experiment.
 
 ---
 
@@ -176,7 +200,10 @@ Less infos into context window but better experience. Less contradictions, more 
 |---|---|---|
 | **Local-only** (no LLM) | No | Decay, conflicts, Neuralyzation work. No event extraction. |
 | **Ollama** | No | Transcript sent to local Ollama process only. Fully private. |
-| **Anthropic, GPT or others** | Yes — transcript fragments | Sent to `exampleapi.com` for extraction, privacy filtering, identity inference. |
+| **Anthropic API** | Yes — transcript fragments | Sent to `api.anthropic.com` for extraction, privacy filtering, identity inference. |
+| **Bedrock gateway** | Yes — transcript fragments | Sent to your configured corporate gateway. |
+
+**Regex pre-filter** runs before every LLM call and redacts emails, API keys, JWTs, IBANs, Italian codice fiscale, and private IPs — regardless of which provider you use.
 
 To use MIB with zero cloud exposure, configure Ollama during `mib setup` or run `mib config set provider ollama`.
 
@@ -206,8 +233,9 @@ After setup, MIB is fully operational. No other configuration required.
 
 > **note:** after `pip install`, if `mib` is not found, run the setup wizard once to get PATH instructions, or use `python -m mib` as a drop-in replacement for any `mib` command.
 
-
 ### Try MIB in 30 seconds (no API key)
+
+![MIB demo — final state after two sessions](docs/demo.svg)
 
 The repo ships with a self-contained, fully offline demo that runs the entire
 pipeline on a synthetic transcript with a built-in conflict
@@ -284,41 +312,7 @@ Just `mib setup` do it for you.
 
 ---
 
-## CLI reference
-
-```bash
-# Setup
-mib setup                                        # first-run wizard: profile + provider + hooks
-mib init [--agent <profile>]                     # initialize DNA store only
-mib install --hook claude-code [--agent <profile>]  # install hooks into .claude/settings.json
-mib install --hook copilot     [--agent <profile>]  # write DNA to .github/copilot-instructions.md
-mib set-statusbar [--editor auto|claude|copilot] # install MIB status bar into editor
-
-# Daily use
-mib status    [--agent <profile>]   # health, coherence, trigger score
-mib diff      [--agent <profile>]   # what changed in DNA since last session
-mib genome    [--agent <profile>]   # compact DNA snapshot
-mib why <id>  [--agent <profile>]   # provenance of a specific entry
-
-# Neuralyzation
-mib neuralyze           [--agent <profile>]  # run Neuralyzation
-mib neuralyze --explain [--agent <profile>]  # preview without applying
-
-# Hooks (called automatically — not needed manually)
-mib hook session-start --agent <profile>
-mib hook session-end   --agent <profile>
-mib hook session-end   --agent <profile> --transcript "..."
-
-# Advanced
-mib serve   [--agent <profile>]  # start as MCP server (requires mib[mcp])
-mib upgrade                      # upgrade to the latest version
-mib help                         # full command list with categories
-```
-
----
-
-
-## Claude Code
+## Claude Code — fully automatic
 
 When hooks are installed, MIB runs with **zero manual steps**:
 
@@ -357,12 +351,48 @@ Both tools share the same DNA. Claude Code sessions update it automatically; Cop
 
 ---
 
+## CLI reference
+
+```bash
+# Setup
+mib setup                                        # first-run wizard: profile + provider + hooks
+mib init [--agent <profile>]                     # initialize DNA store only
+mib install --hook claude-code [--agent <profile>]  # install hooks into .claude/settings.json
+mib install --hook copilot     [--agent <profile>]  # write DNA to .github/copilot-instructions.md
+mib set-statusbar [--editor auto|claude|copilot] # install MIB status bar into editor
+
+# Daily use
+mib status    [--agent <profile>]   # health, coherence, trigger score
+mib diff      [--agent <profile>]   # what changed in DNA since last session
+mib genome    [--agent <profile>]   # compact DNA snapshot
+mib why <id>  [--agent <profile>]   # provenance of a specific entry
+
+# Neuralyzation
+mib neuralyze           [--agent <profile>]  # run Neuralyzation
+mib neuralyze --explain [--agent <profile>]  # preview without applying
+
+# Hooks (called automatically by Claude Code — not needed manually)
+mib hook session-start --agent <profile>
+mib hook session-end   --agent <profile>   # auto-reads transcript from session JSONL
+
+# GitHub Copilot sync (manual — Copilot has no session hooks)
+mib copilot-sync                    [--agent <profile>]  # pipeline + refresh copilot-instructions.md
+mib copilot-sync --transcript "..."  [--agent <profile>]  # with transcript for event extraction
+cat session.txt | mib copilot-sync  [--agent <profile>]  # piped from file
+
+# Advanced
+mib serve  [--agent <profile>]  # start as MCP server (requires mib[mcp])
+mib help                        # full command list with categories
+```
+
+---
+
 ## DNA structure
 
 ```
 ~/.mib/
   agents/
-    user/                  # default agent
+    user/                  # personal DNA — shared across all AI tools (Claude Code, Copilot, …)
       identity.yaml
       values.yaml
       constraints.yaml
@@ -373,12 +403,14 @@ Both tools share the same DNA. Claude Code sessions update it automatically; Cop
       goals.yaml
       archive/             # archived entries (keyword + semantic recall)
       telemetry/           # trigger weights, decay rates, learn log
-    customAgent/                   # named agents get fully isolated DNA
-    xyz/
+    planner/               # optional: isolated DNA for autonomous agents
+    reviewer/              # each gets its own profile via: mib init --agent <name>
   shared/                  # user-level constraints and values (read-only by agents)
     constraints.yaml
     values.yaml
 ```
+
+The `user` profile is the default for all commands and hooks. Custom agent profiles exist only for autonomous agents that need isolated DNA — not for different AI tools. Claude Code and Copilot always share `user`.
 
 ---
 

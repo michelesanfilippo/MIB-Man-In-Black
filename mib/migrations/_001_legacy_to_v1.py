@@ -13,12 +13,9 @@ v1 format:
       ...
 """
 from __future__ import annotations
-from pathlib import Path
 from typing import Any
 
-import yaml
 
-from mib.utils.atomic import safe_write_text
 
 
 def applies(raw: Any) -> bool:

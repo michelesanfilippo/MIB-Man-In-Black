@@ -17,15 +17,13 @@ from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 
 from mib.core.engine import MIB
 from mib.core.models import (
-    ConflictRef, ConflictResolution, MemoryEntry, MemoryType,
-    CONFIDENCE_MIN,
+    ConflictRef, MemoryEntry, MemoryType,
 )
 from mib.health.scorer import HealthScorer
-from mib.learn.mib_learn import MibLearn, WEIGHT_DELTA, WEIGHT_DELTA_ACCEL
+from mib.learn.mib_learn import MibLearn, WEIGHT_DELTA_ACCEL
 from mib.memory.store import MemoryStore
 from mib.neuralyzer.neuralyzer import Neuralyzer
 from mib.trigger.scorer import TriggerScorer

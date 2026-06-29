@@ -8,12 +8,11 @@ Each function returns a dict with:
 """
 from __future__ import annotations
 import json
-import os
 from pathlib import Path
 
 import yaml
 
-from mib.core.models import MemoryEntry, MemoryType
+from mib.core.models import MemoryEntry
 from mib.utils.logging import recent_error
 
 

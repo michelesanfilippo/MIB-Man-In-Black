@@ -8,10 +8,8 @@ Tests for Fase 1 — Storage hardening:
 """
 from __future__ import annotations
 import tarfile
-import tempfile
 import threading
 from datetime import date, timedelta
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -23,7 +21,7 @@ from mib.utils.atomic import safe_write_text
 from mib.utils.lock import file_lock
 from mib.utils.snapshot import (
     create_snapshot, _prune_snapshots, should_snapshot,
-    RETENTION_COUNT, SNAPSHOT_INTERVAL_DAYS,
+    RETENTION_COUNT,
 )
 from tests.conftest import make_entry
 
@@ -188,7 +186,6 @@ def test_new_entries_have_schema_version(tmp_path):
 def test_cleanup_archive_runs_in_session_end(tmp_path):
     """Expired archive entries should be removed after session_end."""
     from mib.core.engine import MIB
-    from mib.core.models import ArchivedEntry, ArchiveReason
     from tests.conftest import null_llm
 
     mib = MIB(agent="test", base_dir=tmp_path, llm_client=null_llm())

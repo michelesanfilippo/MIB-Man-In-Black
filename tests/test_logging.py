@@ -1,8 +1,6 @@
 """
 Tests for mib.utils.redact and mib.utils.logging.
 """
-import tempfile
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -14,17 +12,21 @@ from mib.utils.logging import log_error, recent_error, clear_errors, _MAX_BYTES
 # ── redact ────────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize("text,label", [
-    ("user@example.com",                        "email"),
-    ("AKIAIOSFODNN7EXAMPLE",                    "aws_key"),
-    ("sk-ant-api03-abcdefghijk12345678",        "anthropic_key"),
-    ("sk-openai12345678901234567890",            "openai_key"),
-    ("IT60X0542811101000000123456",              "iban"),
-    ("RSSMRA80A01H501U",                        "cf_it"),
-    ("192.168.1.100",                            "private_ip"),
-    ("10.0.0.1",                                 "private_ip"),
-    ("172.16.5.5",                               "private_ip"),
+    ("user@example.com",                                                 "email"),
+    ("AKIAIOSFODNN7EXAMPLE",                                             "aws_key"),
+    # anthropic_key requires >= 40 chars after the sk-ant- prefix to avoid
+    # flagging unrelated short identifiers (see mib/utils/redact.py)
+    ("sk-ant-api03-" + "a" * 45,                                         "anthropic_key"),
+    # openai_key requires >= 40 chars after sk- to avoid catching things
+    # like "sk-feature-xyz" branch names
+    ("sk-" + "k" * 48,                                                   "openai_key"),
+    ("IT60X0542811101000000123456",                                      "iban"),
+    ("RSSMRA80A01H501U",                                                 "cf_it"),
+    ("192.168.1.100",                                                    "private_ip"),
+    ("10.0.0.1",                                                         "private_ip"),
+    ("172.16.5.5",                                                       "private_ip"),
     # JWT (header.payload.sig)
-    ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig123abc", "jwt"),
+    ("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.sig123abc",               "jwt"),
 ])
 def test_redact_positive(text, label):
     result = redact(text)

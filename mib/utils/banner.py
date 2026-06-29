@@ -2,19 +2,37 @@
 MIB ASCII banner.
 
 Call `print_banner()` at the start of interactive commands.
-Set env MIB_NO_BANNER=1 to suppress (CI, scripting).
+
+Suppression rules:
+- ``MIB_NO_BANNER=1`` env var (CI, scripting).
+- Auto-suppressed when stdout (or stderr, if ``stderr=True``) is not a TTY,
+  so piping ``mib status > log`` won't fill the file with ANSI art.
 
 Colour is applied per-line via Rich styles — no inline markup inside
 the art string, so backslashes and special chars are never misread.
 """
 from __future__ import annotations
 import os
-import re
+import sys
 
 from rich.color import Color
 from rich.console import Console
 from rich.style import Style
 from rich.text import Text
+
+
+def _should_suppress(stderr: bool = False) -> bool:
+    """Return True if the banner should be skipped for this invocation."""
+    if os.environ.get("MIB_NO_BANNER") == "1":
+        return True
+    stream = sys.stderr if stderr else sys.stdout
+    try:
+        if not stream.isatty():
+            return True
+    except (AttributeError, ValueError):
+        # Closed or wrapped streams (e.g. in tests) — be conservative, skip.
+        return True
+    return False
 
 _ART: list[str] = [
     "...............................:++xXXXXx+;:...:............................",
@@ -44,7 +62,7 @@ _ART_SMALL: list[str] = [
     "..........;xx;;+X&&&&&&&&Xx;;;+:..........",
     "...........&&;:;+X&&&&&&X+;:x&$:..........",
     ".........:+:.........::.......+;:.........",
-    "..........Xx$+xX$$x$&&Xx$XXx+&;X...",
+    ".........................:Xx$+xX$$x$&&Xx$XXx+&;X...",
     ".............+;;;;;++++;;;;;+.............",
     "..........+:;&&&:..:::....&&&+:;..........",
     "........::+:x&&&&&+;+;;:X&&&&;:;::........",
@@ -66,7 +84,7 @@ def _gradient_style(i: int, total: int) -> Style:
 
 def print_tagline(stderr: bool = False) -> None:
     """Print only the tagline — no art. Used at session-start."""
-    if os.environ.get("MIB_NO_BANNER") == "1":
+    if _should_suppress(stderr=stderr):
         return
     try:
         con = Console(stderr=stderr, highlight=False, legacy_windows=False)
@@ -79,7 +97,7 @@ def print_tagline(stderr: bool = False) -> None:
 
 def print_banner_small(stderr: bool = False) -> None:
     """Compact banner for session-start hook (7 lines + tagline)."""
-    if os.environ.get("MIB_NO_BANNER") == "1":
+    if _should_suppress(stderr=stderr):
         return
     total = len(_ART_SMALL) + 1
     try:
@@ -97,7 +115,7 @@ def print_banner_small(stderr: bool = False) -> None:
 
 def print_banner(stderr: bool = False) -> None:
     """Print the MIB banner. Pass stderr=True for hook contexts."""
-    if os.environ.get("MIB_NO_BANNER") == "1":
+    if _should_suppress(stderr=stderr):
         return
     total = len(_ART) + 1  # +1 for tagline
     try:

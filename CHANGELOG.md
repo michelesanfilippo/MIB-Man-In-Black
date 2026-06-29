@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LICENSE`, `CONTRIBUTING.md`, `CHANGELOG.md` for OSS readiness.
 - `examples/demo_session.py` — self-contained demo that runs the full pipeline
   on a synthetic transcript with a contradiction, no API key required.
+- `docs/demo.svg` and `scripts/render_demo_svg.py` — vector snapshot of the
+  demo's final state, embedded at the top of the README. Regenerated from the
+  demo via Rich's `Console.save_svg` (no external tools).
 - `mib/core/protocols.py` — public `LLMClient` Protocol so third parties can
   plug in any provider that matches the minimal `messages.create(...)` shape.
 - `tests/test_redact.py` — positive and negative coverage for the PII regex

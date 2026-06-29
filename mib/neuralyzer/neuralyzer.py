@@ -5,13 +5,12 @@ Decides what to archive, promote, consolidate, and protect.
 Can run as dry_run (preview) or live.
 """
 from __future__ import annotations
-import math
 from datetime import date
 from typing import TYPE_CHECKING
 
 from mib.core.models import (
     ArchiveReason, MemoryEntry, MemoryType,
-    DECAY_RATES, CONFIDENCE_MIN, ARCHIVE_TTL,
+    CONFIDENCE_MIN,
 )
 
 if TYPE_CHECKING:
