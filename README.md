@@ -9,13 +9,11 @@
 [![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)]()
-[![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-black.svg)]()
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-red.svg)]()
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-purple.svg)]()
 [![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-compatible-blue.svg)]()
 
 *Agents don't get smarter by remembering more. They get smarter by remembering better.*
-*Less memory = better work*
-
 
 </div>
 
@@ -35,6 +33,8 @@ Events → Knowledge → Patterns → Identity
    └──────────┴──────────┴───────────┘
           (Identity filters new events)
 ```
+
+![MIB demo — final state after two sessions](docs/demo.svg)
 
 ---
 
@@ -73,7 +73,7 @@ Promotion requires minimum sessions at level, minimum confidence, and zero pendi
 
 ### The Neuralyzer
 
-The core operation. Runs automatically when the composite trigger score exceeds the threshold — or manually:
+The core operation. Runs automatically when the composite trigger score exceeds the threshold — or manually.
 
 
 ### Confidence decay
@@ -175,23 +175,6 @@ The gap compounds over time because naive memory grows unboundedly while MIB kee
 | Identity resilience vs low-conf contradiction | n/a | **100%** |
 | Injection-time tokens at day 180 | reference | **up to 98%** smaller |
 
-**What "up to" means.** It's the best case observed on a single seed of the
-scripted scenario. Worst-case savings on a 30-day horizon are around 24%
-(break-even is ~3 sessions). The numbers are reproducible — they're not
-cherry-picked from a single run, but they are scenario-specific.
-
-**What's measured and what isn't.**
-
-- ✅ **Injection-time tokens** — actual `len() / 4` on the rendered DNA blob.
-- ✅ **DNA size** — entry counts in the YAML store.
-- ✅ **Conflict / coherence math** — runs against deterministic fixtures.
-- ⚠️ **LLM call cost** — the token-savings bench mocks the LLM
-  (`TokenCountingLLM`) so the ~800-token overhead figure is a model, not a
-  measurement. The pipeline does run end-to-end; only the model response is
-  synthetic.
-- ❌ **End-user agent quality** — *not* measured here. MIB curates memory;
-  whether your downstream agent answers better is a separate experiment.
-
 ---
 
 ## Privacy and data flow
@@ -203,7 +186,7 @@ cherry-picked from a single run, but they are scenario-specific.
 | **Anthropic API** | Yes — transcript fragments | Sent to `api.anthropic.com` for extraction, privacy filtering, identity inference. |
 | **Bedrock gateway** | Yes — transcript fragments | Sent to your configured corporate gateway. |
 
-**Regex pre-filter** runs before every LLM call and redacts emails, API keys, JWTs, IBANs, Italian codice fiscale, and private IPs — regardless of which provider you use.
+**Regex pre-filter** runs before every LLM call and redacts emails, API keys, JWTs — regardless of which provider you use.
 
 To use MIB with zero cloud exposure, configure Ollama during `mib setup` or run `mib config set provider ollama`.
 
@@ -234,8 +217,6 @@ After setup, MIB is fully operational. No other configuration required.
 > **note:** after `pip install`, if `mib` is not found, run the setup wizard once to get PATH instructions, or use `python -m mib` as a drop-in replacement for any `mib` command.
 
 ### Try MIB in 30 seconds (no API key)
-
-![MIB demo — final state after two sessions](docs/demo.svg)
 
 The repo ships with a self-contained, fully offline demo that runs the entire
 pipeline on a synthetic transcript with a built-in conflict
