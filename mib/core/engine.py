@@ -102,12 +102,19 @@ class MIB:
         corrupting the DNA YAML files.
         """
         lock_path = self.base_dir / "agents" / self.agent / ".lock"
-        with file_lock(lock_path, timeout=10.0):
-            self.store.begin_session()
-            try:
-                return self._session_end_inner(events, session_transcript)
-            finally:
-                self.store.end_session()
+        try:
+            with file_lock(lock_path, timeout=10.0):
+                self.store.begin_session()
+                try:
+                    return self._session_end_inner(events, session_transcript)
+                finally:
+                    self.store.end_session()
+        except TimeoutError:
+            raise TimeoutError(
+                "MIB could not acquire the session lock — another MIB process may "
+                "still be running. Wait a few seconds and retry, or delete the lock "
+                f"file manually: {lock_path}"
+            )
 
     def _session_end_inner(self, events: list[Event], session_transcript: str = "") -> HealthReport:
         # 0. Archive housekeeping (also runs at session_start)

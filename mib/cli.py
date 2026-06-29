@@ -291,7 +291,8 @@ def setup():
         f"  [dim]Agent:     {agent}[/dim]\n"
         f"  [dim]LLM mode:  {'enabled (' + provider + ')' if llm_configured else 'local-only'}[/dim]\n"
     )
-    console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]\n")
+    console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]")
+    console.print("[dim]Run [bold]mib doctor[/bold] to verify your setup is working correctly.[/dim]\n")
 
 
 def _build_transcript_from_jsonl(session_id: str, cwd: str) -> str:

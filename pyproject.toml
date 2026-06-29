@@ -8,8 +8,15 @@ version = "0.1.0"
 description = "Memory curation and identity inference for AI agents"
 readme = "README.md"
 license = { text = "MIT" }
+authors = [{ name = "Michele Sanfilippo", email = "michelesanfilippo@users.noreply.github.com" }]
 requires-python = ">=3.11"
 keywords = ["ai", "agents", "memory", "llm", "claude", "copilot", "neuralyzer"]
+
+[project.urls]
+Homepage = "https://github.com/michelesanfilippo/MIB-Man-In-Black"
+Repository = "https://github.com/michelesanfilippo/MIB-Man-In-Black"
+Issues = "https://github.com/michelesanfilippo/MIB-Man-In-Black/issues"
+Changelog = "https://github.com/michelesanfilippo/MIB-Man-In-Black/blob/main/CHANGELOG.md"
 classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",

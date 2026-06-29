@@ -225,8 +225,8 @@ pipeline on a synthetic transcript with a built-in conflict
 (`Java 11 → Java 21`, `Spring Boot 2 → Spring Boot 3`):
 
 ```bash
-git clone https://github.com/<owner>/mib.git
-cd mib
+git clone https://github.com/michelesanfilippo/MIB-Man-In-Black.git
+cd MIB-Man-In-Black
 pip install -e .
 python examples/demo_session.py            # rich, human-friendly output
 python examples/demo_session.py --json     # machine-readable summary
