@@ -18,9 +18,11 @@ def safe_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
     """
     tmp = path.with_suffix(path.suffix + ".tmp")
     try:
-        tmp.write_text(content, encoding=encoding)
-        # fsync so the OS flushes to disk before we rename
-        with open(tmp, "r+b") as f:
+        # Write, flush and fsync in a single open() so the file handle is
+        # guaranteed closed before os.replace — critical on Windows where
+        # an open handle causes WinError 32 (file in use).
+        with open(tmp, "w", encoding=encoding) as f:
+            f.write(content)
             f.flush()
             os.fsync(f.fileno())
         os.replace(tmp, path)
