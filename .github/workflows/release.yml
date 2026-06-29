@@ -1,0 +1,83 @@
+name: Auto Release
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  release:
+    # Skip version-bump commits to avoid re-triggering (GITHUB_TOKEN pushes
+    # don't re-trigger workflows, but this guard makes the intent explicit)
+    if: "!startsWith(github.event.head_commit.message, 'chore: bump version')"
+
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history needed to read existing tags
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Compute next version
+        id: ver
+        run: |
+          python - <<'EOF'
+          import subprocess, re, os
+
+          # Latest semver tag, or seed 0.1.0
+          tags = subprocess.check_output(
+              ["git", "tag", "--sort=-v:refname"], text=True
+          ).splitlines()
+          semver = [t for t in tags if re.fullmatch(r"v\d+\.\d+\.\d+", t)]
+
+          if not semver:
+              major, minor, patch = 0, 1, 0
+          else:
+              major, minor, patch = map(int, semver[0][1:].split("."))
+              patch += 1
+              if patch >= 100:
+                  patch = 0
+                  minor += 1
+              if minor >= 100:
+                  minor = 0
+                  major += 1
+
+          version = f"{major}.{minor}.{patch}"
+          tag     = f"v{version}"
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"version={version}\n")
+              f.write(f"tag={tag}\n")
+          print(f"Next version: {tag}")
+          EOF
+
+      - name: Update pyproject.toml
+        run: |
+          sed -i 's/^version = ".*"/version = "${{ steps.ver.outputs.version }}"/' pyproject.toml
+
+      - name: Build wheel + sdist
+        run: |
+          pip install hatchling build -q
+          python -m build
+
+      - name: Commit version bump and push tag
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add pyproject.toml
+          git commit -m "chore: bump version to ${{ steps.ver.outputs.version }}"
+          git tag ${{ steps.ver.outputs.tag }}
+          git push origin HEAD:main --follow-tags
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: ${{ steps.ver.outputs.tag }}
+          files: dist/*
+          generate_release_notes: true
