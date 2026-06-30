@@ -174,14 +174,14 @@ def setup():
     )
 
     console.print(
-        "[dim]  anthropic       — direct Anthropic API (api.anthropic.com)\n"
-        "  bedrock-gateway — Anthropic-compatible HTTP gateway (corporate proxy, AWS Bedrock wrapper, etc.)\n"
-        "  ollama          — local Ollama instance (fully private, no data leaves your machine)\n"
-        "  skip            — local-only mode, no LLM[/dim]"
+        "[dim]  anthropic — direct Anthropic API (api.anthropic.com)\n"
+        "  ollama    — local Ollama instance (fully private, no data leaves your machine)\n"
+        "  skip      — local-only mode, no LLM[/dim]"
     )
+    console.print("[dim]  Corporate/Bedrock gateway? Run: mib config set provider bedrock-gateway[/dim]\n")
     provider = click.prompt(
         "Which AI provider are you using?",
-        type=click.Choice(["anthropic", "bedrock-gateway", "ollama", "skip"], case_sensitive=False),
+        type=click.Choice(["anthropic", "ollama", "skip"], case_sensitive=False),
         default="skip",
     )
 
@@ -204,36 +204,6 @@ def setup():
                 llm_configured = True
             else:
                 console.print("[yellow]![/yellow] No key provided — falling back to local-only mode.")
-
-    elif provider == "bedrock-gateway":
-        console.print(
-            "[dim]A Bedrock-compatible gateway exposes the Anthropic Messages API\n"
-            "behind a custom URL, authenticated with a bearer token.\n"
-            "Set these two environment variables:[/dim]\n"
-            "  [bold]ANTHROPIC_BEDROCK_BASE_URL[/bold]  — the gateway base URL\n"
-            "  [bold]AWS_BEARER_TOKEN_BEDROCK[/bold]    — your bearer / access token\n"
-        )
-        existing_base  = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL", "")
-        existing_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
-        if existing_base and existing_token:
-            console.print("[green]✓[/green] Gateway credentials already set in environment.")
-            llm_configured = True
-        else:
-            base_url = click.prompt(
-                "Gateway base URL",
-                default=existing_base or "",
-            )
-            token = click.prompt(
-                "Bearer token",
-                default="",
-                hide_input=True,
-            )
-            if base_url and token:
-                _write_bedrock_gateway_to_profile(base_url, token)
-                console.print("[green]✓[/green] Gateway credentials saved to shell profile.")
-                llm_configured = True
-            else:
-                console.print("[yellow]![/yellow] Incomplete credentials — falling back to local-only mode.")
 
     elif provider == "ollama":
         from mib.providers.ollama import OllamaClient
@@ -338,20 +308,6 @@ def _write_api_key_to_profile(api_key: str) -> None:
     line    = f'\nexport ANTHROPIC_API_KEY="{api_key}"\n'
     line_ps = f'\n$env:ANTHROPIC_API_KEY = "{api_key}"\n'
     _append_to_shell_profile(line, line_ps, hint=f'$env:ANTHROPIC_API_KEY = "{api_key[:8]}..."')
-
-
-def _write_bedrock_gateway_to_profile(base_url: str, token: str) -> None:
-    """Best-effort: append Bedrock gateway env vars to shell profile."""
-
-    line = (
-        f'\nexport ANTHROPIC_BEDROCK_BASE_URL="{base_url}"\n'
-        f'export AWS_BEARER_TOKEN_BEDROCK="{token}"\n'
-    )
-    line_ps = (
-        f'\n$env:ANTHROPIC_BEDROCK_BASE_URL = "{base_url}"\n'
-        f'$env:AWS_BEARER_TOKEN_BEDROCK = "{token}"\n'
-    )
-    _append_to_shell_profile(line, line_ps, hint=f'$env:ANTHROPIC_BEDROCK_BASE_URL = "{base_url}"')
 
 
 def _append_to_shell_profile(line_unix: str, line_ps: str, hint: str) -> None:

@@ -64,17 +64,11 @@ def test_setup_anthropic_no_key_falls_back(runner, home):
     assert "local-only" in result.output.lower() or "falling back" in result.output.lower()
 
 
-def test_setup_bedrock_from_env(runner, home, monkeypatch):
-    monkeypatch.setenv("ANTHROPIC_BEDROCK_BASE_URL", "https://gateway.example.com")
-    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "tok123")
-    result = runner.invoke(main, ["setup"], input="bedrock-gateway\nn\nn\n")
+def test_setup_bedrock_hint_visible(runner, home):
+    """bedrock-gateway is not in the wizard menu but a redirect hint must be shown."""
+    result = runner.invoke(main, ["setup"], input="skip\nn\nn\n")
     assert result.exit_code == 0
-    assert "already set" in result.output
-
-
-def test_setup_bedrock_incomplete_falls_back(runner, home):
-    result = runner.invoke(main, ["setup"], input="bedrock-gateway\n\n\nn\nn\n")
-    assert result.exit_code == 0
+    assert "bedrock-gateway" in result.output
 
 
 def test_setup_ollama_provider(runner, home):

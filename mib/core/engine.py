@@ -66,6 +66,13 @@ class MIB:
         self.store.cleanup_expired_archive()
         context_parts = [self.store.build_context_injection()]
 
+        if not self.store.all_active():
+            context_parts.append(
+                "\n[MIB — first session]\n"
+                "  MIB is active and learning. Your preferences and context will\n"
+                "  accumulate across sessions. No action required."
+            )
+
         if topic:
             recalled = (
                 self._semantic_recall(topic)

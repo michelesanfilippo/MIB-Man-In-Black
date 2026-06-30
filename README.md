@@ -19,6 +19,25 @@
 
 </div>
 
+## Install
+
+**macOS / Linux**
+```bash
+curl -fsSL https://raw.githubusercontent.com/michelesanfilippo/MIB-Man-In-Black/main/install.sh | sh
+```
+
+**Windows (PowerShell)**
+```powershell
+iwr https://raw.githubusercontent.com/michelesanfilippo/MIB-Man-In-Black/main/install.ps1 | iex
+```
+
+**Or with pip directly**
+```bash
+pip install mib-neuralyzer && mib setup
+```
+
+> Corporate/Bedrock gateway, Windows PATH fix, and source install → [docs/install-advanced.md](docs/install-advanced.md)
+
 ---
 
 ## What is MIB?
@@ -205,18 +224,9 @@ MIB runs on **Windows, macOS, and Linux** without modification.
 
 ---
 
-## Quick start — one command
+## Quick start
 
-```bash
-pip install mib-neuralyzer
-mib setup
-```
-
-`mib setup` walks you through everything interactively.
-
-After setup, MIB is fully operational. No other configuration required.
-
-> **note:** after `pip install`, if `mib` is not found, run the setup wizard once to get PATH instructions, or use `python -m mib` as a drop-in replacement for any `mib` command.
+`mib setup` walks you through everything interactively. After setup, MIB is fully operational — no other configuration required.
 
 ### Try MIB in 30 seconds (no API key)
 
@@ -246,12 +256,11 @@ required. It's the fastest way to see what MIB actually does end-to-end.
 
 ### Provider extras
 
-The default `pip install mib-neuralyzer` is **local-only** — no cloud SDK is
-pulled in. Opt into a provider when you install:
+The default install is **local-only** — no cloud SDK pulled in. Opt into a provider:
 
 ```bash
 pip install "mib-neuralyzer[anthropic]"   # Anthropic API or Bedrock-compatible gateway
-pip install "mib-neuralyzer[ollama]"      # Local Ollama (uses stdlib urllib, no extra deps)
+pip install "mib-neuralyzer[ollama]"      # Local Ollama (fully private)
 pip install "mib-neuralyzer[all]"         # Anthropic + sentence-transformers + MCP
 ```
 
@@ -266,32 +275,6 @@ Try `mib --version` or `mib --help`
 Once `mib setup` is done and hooks are installed, MIB runs **fully automatically**.
 
 ---
-
-## Installation
-
-**From PyPI:**
-```bash
-pip install mib-neuralyzer
-```
-
-**Windows PATH (one-time fix if `mib` command is not found):**
-
-After `pip install`, Python scripts are installed to a `Scripts` directory that may not be on your PATH. Two options:
-
-```powershell
-# Option 1 — add Scripts to PATH for this session
-$env:PATH += ";$((python -c 'import sys; print(sys.prefix)'))\Scripts"
-
-# Option 2 — use python -m mib as a drop-in for all mib commands
-python -m mib setup
-python -m mib status
-```
-
-
-Just `mib setup` do it for you.
-
-
-**Verify**: start a Claude Code session and look for `<MIB_DNA>` in the system context, and `MIB  H:xx  C:xx` after the session ends.
 
 ---
 
