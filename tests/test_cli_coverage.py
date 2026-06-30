@@ -48,7 +48,7 @@ def _init(runner, home):
 def test_setup_skip_provider(runner, home):
     result = runner.invoke(main, ["setup"], input="skip\nn\nn\n")
     assert result.exit_code == 0
-    assert "MIB is ready" in result.output
+    assert "MIB is active" in result.output
 
 
 def test_setup_anthropic_key_from_env(runner, home, monkeypatch):
@@ -361,12 +361,48 @@ def test_restore_missing_snapshot(runner, home):
     assert "not found" in result.output.lower() or "Snapshot" in result.output
 
 
-# ── setup suggests doctor ─────────────────────────────────────────────────────
+# ── setup suggests doctor (now runs automatically) ────────────────────────────
 
-def test_setup_suggests_doctor(runner, home):
+def test_setup_runs_doctor_automatically(runner, home):
     result = runner.invoke(main, ["setup"], input="skip\nn\nn\n")
     assert result.exit_code == 0
-    assert "doctor" in result.output
+    # doctor output includes at least one check result
+    assert "hooks_installed" in result.output or "PASS" in result.output or "WARN" in result.output
+
+
+# ── setup auto-detect hooks ───────────────────────────────────────────────────
+
+def test_setup_installs_hooks_automatically_when_claude_detected(runner, home):
+    """When ~/.claude exists, setup installs hooks without prompting the user."""
+    (home / ".claude").mkdir()
+    # provider=skip, then "n" for the Copilot confirm (no ~/.copilot detected)
+    result = runner.invoke(main, ["setup"], input="skip\nn\n")
+    assert result.exit_code == 0
+    # Confirm hooks were installed via output (hooks go to cwd/.claude/settings.json)
+    assert "MIB hooks installed" in result.output
+    assert "Claude Code" in result.output
+
+
+def test_setup_installs_statusbar_automatically_when_claude_detected(runner, home):
+    """When ~/.claude exists, setup configures statusLine in ~/.claude/settings.json."""
+    (home / ".claude").mkdir()
+    result = runner.invoke(main, ["setup"], input="skip\nn\n")
+    assert result.exit_code == 0
+    # statusLine goes to the global ~/.claude/settings.json (patched via home fixture)
+    settings = home / ".claude" / "settings.json"
+    assert settings.exists()
+    data = json.loads(settings.read_text())
+    assert "statusLine" in data
+    assert data["statusLine"]["type"] == "command"
+    assert "statusbar" in data["statusLine"]["command"]
+
+
+def test_setup_asks_confirmation_when_no_editor_detected(runner, home):
+    """When no editor is detected, setup prompts before installing hooks."""
+    result = runner.invoke(main, ["setup"], input="skip\nn\nn\n")
+    assert result.exit_code == 0
+    # User declined both prompts — hooks were not installed
+    assert "MIB hooks installed" not in result.output
 
 
 # ── session_end lock timeout message ──────────────────────────────────────────

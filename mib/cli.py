@@ -253,19 +253,36 @@ def setup():
     else:
         console.print("[yellow]![/yellow] Running in local-only mode. Run [bold]mib setup[/bold] again to configure an LLM provider later.")
 
-    # ── Step 3: detect project context ───────────────────────────────────────
-    cwd = Path.cwd()
-    has_claude = (cwd / ".claude").exists()
-    has_git    = (cwd / ".git").exists()
+    # ── Step 3: auto-detect editors and install hooks ────────────────────────
+    import shutil as _shutil
+
+    has_claude_global  = (Path.home() / ".claude").exists()
+    has_copilot_global = (Path.home() / ".copilot").exists()
 
     console.print("\n[bold]Hook installation[/bold]")
-    console.print(f"[dim]Current directory: {cwd}[/dim]")
 
-    if has_claude or click.confirm("Install Claude Code hooks in this directory?", default=has_claude):
+    hooks_installed: list[str] = []
+
+    if has_claude_global:
+        console.print("[dim]  Claude Code detected — installing hooks automatically...[/dim]")
         _install_claude_code(agent)
+        hooks_installed.append("Claude Code")
+        # O1-T2: install status bar automatically when Claude Code is detected
+        _auto_install_statusbar(agent, editor="claude")
+    else:
+        if click.confirm("Install Claude Code hooks in this directory?", default=False):
+            _install_claude_code(agent)
+            hooks_installed.append("Claude Code")
+            _auto_install_statusbar(agent, editor="claude")
 
-    if has_git or click.confirm("Install GitHub Copilot context file in this directory?", default=False):
+    if has_copilot_global:
+        console.print("[dim]  GitHub Copilot detected — installing hooks automatically...[/dim]")
         _install_copilot(agent)
+        hooks_installed.append("GitHub Copilot")
+    else:
+        if click.confirm("Install GitHub Copilot context file in this directory?", default=False):
+            _install_copilot(agent)
+            hooks_installed.append("GitHub Copilot")
 
     # ── Step 4: PATH check (Windows only) ────────────────────────────────────
     import platform
@@ -285,14 +302,30 @@ def setup():
         )
 
     # ── Summary ───────────────────────────────────────────────────────────────
-    console.print("\n[bold green]MIB is ready.[/bold green]")
+    hooks_display = "  |  ".join(
+        f"[green]{h} ✓[/green]" for h in hooks_installed
+    ) or "[yellow]none (run mib install --hook claude-code)[/yellow]"
+
+    console.print("\n[bold green]✓ MIB is active[/bold green]")
     console.print(
-        f"\n  [dim]DNA path:  {base}[/dim]\n"
-        f"  [dim]Agent:     {agent}[/dim]\n"
-        f"  [dim]LLM mode:  {'enabled (' + provider + ')' if llm_configured else 'local-only'}[/dim]\n"
+        f"  DNA:      [dim]{base}[/dim]\n"
+        f"  Hooks:    {hooks_display}\n"
+        f"  Provider: [dim]{'enabled (' + provider + ')' if llm_configured else 'local-only  (run mib config set provider anthropic to enable LLM)'}[/dim]\n"
     )
-    console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]")
-    console.print("[dim]Run [bold]mib doctor[/bold] to verify your setup is working correctly.[/dim]\n")
+
+    # O3-T2: run doctor automatically so user sees issues immediately
+    from mib.doctor.checks import run_all as _run_all
+    console.print("[dim]Running self-check...[/dim]")
+    _results = _run_all(agent=agent, llm_client=None)
+    _table = Table(show_header=True, header_style="bold")
+    _table.add_column("Check", width=28)
+    _table.add_column("Status", width=6)
+    _table.add_column("Detail")
+    _status_colors = {"PASS": "green", "WARN": "yellow", "FAIL": "red", "SKIP": "dim"}
+    for _r in _results:
+        _color = _status_colors.get(_r["status"], "white")
+        _table.add_row(_r["name"], f"[{_color}]{_r['status']}[/{_color}]", _r["detail"])
+    console.print(_table)
 
 
 def _build_transcript_from_jsonl(session_id: str, cwd: str) -> str:
@@ -1077,6 +1110,42 @@ def _install_copilot(agent: str):
             "[yellow]![/yellow] No [bold].github/[/bold] directory found here.\n"
             "  Run [bold]mib copilot-sync[/bold] from your project root to inject the DNA."
         )
+
+
+
+def _auto_install_statusbar(agent: str, editor: str) -> None:
+    """Install status bar for the given editor during setup (silent, no prompts)."""
+    import platform
+
+    scripts_dir = Path.home() / ".mib" / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+
+    is_windows = platform.system() == "Windows"
+    if is_windows:
+        script_path = scripts_dir / "statusbar.ps1"
+        content = _STATUSBAR_PS1.replace("MIB_AGENT", agent)
+        command = f"pwsh -NoProfile -NonInteractive -File {script_path}"
+    else:
+        script_path = scripts_dir / "statusbar.sh"
+        content = _STATUSBAR_SH.replace("MIB_AGENT", agent)
+        command = str(script_path)
+
+    script_path.write_text(content, encoding="utf-8")
+    if not is_windows:
+        script_path.chmod(0o755)
+
+    if editor == "claude":
+        settings_path = Path.home() / ".claude" / "settings.json"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        existing: dict = {}
+        if settings_path.exists():
+            try:
+                existing = json.loads(settings_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        existing["statusLine"] = {"type": "command", "command": command, "refreshInterval": 60}
+        safe_write_text(settings_path, json.dumps(existing, indent=2))
+        console.print(f"[green]✓[/green] Status bar configured in [dim]{settings_path}[/dim]")
 
 
 # ── copilot-sync ──────────────────────────────────────────────────────────────
