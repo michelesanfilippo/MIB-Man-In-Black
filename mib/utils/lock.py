@@ -47,7 +47,6 @@ def _lock_windows(lock_path: Path, timeout: float):
                 break
             except OSError:
                 if time.monotonic() >= deadline:
-                    os.close(fd)
                     raise TimeoutError(
                         f"Could not acquire MIB lock at {lock_path} within {timeout}s"
                     )
@@ -77,7 +76,6 @@ def _lock_posix(lock_path: Path, timeout: float):
                 break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
-                    os.close(fd)
                     raise TimeoutError(
                         f"Could not acquire MIB lock at {lock_path} within {timeout}s"
                     )

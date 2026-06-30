@@ -765,9 +765,17 @@ def hook_session_end(agent: str, transcript: str):
         # Write last known scores for status-line polling
         _write_last_report(agent, report)
 
-        Console(stderr=True).print(
-            f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]"
-        )
+        try:
+            Console(stderr=True).print(
+                f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]"
+            )
+        except OSError:
+            # Legacy Windows console can fail Rich's styled write ([Errno 22]
+            # Invalid argument). Fall back to a plain stderr print so the
+            # session-end hook never crashes just to render the status line.
+            sys.stderr.write(
+                f"MIB  H:{report.health_score}  C:{report.coherence_score}\n"
+            )
     except Exception as exc:
         _log_hook_error("session-end", agent, exc)
         # Surface the failure to the status bar so the user sees something
