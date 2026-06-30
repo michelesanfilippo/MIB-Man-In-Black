@@ -254,8 +254,6 @@ def setup():
         console.print("[yellow]![/yellow] Running in local-only mode. Run [bold]mib setup[/bold] again to configure an LLM provider later.")
 
     # ── Step 3: auto-detect editors and install hooks ────────────────────────
-    import shutil as _shutil
-
     has_claude_global  = (Path.home() / ".claude").exists()
     has_copilot_global = (Path.home() / ".copilot").exists()
 
