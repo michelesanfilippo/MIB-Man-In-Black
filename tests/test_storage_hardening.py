@@ -48,6 +48,14 @@ def test_safe_write_overwrites_existing(tmp_path):
     assert p.read_text() == "new"
 
 
+def test_safe_write_fsync_oserror_is_swallowed(tmp_path):
+    """OSError from os.fsync (Windows Errno 22) must not propagate — write still succeeds."""
+    p = tmp_path / "out.yaml"
+    with patch("os.fsync", side_effect=OSError(22, "Invalid argument")):
+        safe_write_text(p, "hello: world")
+    assert p.read_text() == "hello: world"
+
+
 def test_safe_write_original_intact_on_error(tmp_path):
     p = tmp_path / "out.yaml"
     p.write_text("original")

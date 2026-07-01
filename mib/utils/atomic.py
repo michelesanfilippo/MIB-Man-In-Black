@@ -24,7 +24,12 @@ def safe_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
         with open(tmp, "w", encoding=encoding) as f:
             f.write(content)
             f.flush()
-            os.fsync(f.fileno())
+            try:
+                os.fsync(f.fileno())
+            except OSError:
+                # Windows raises [Errno 22] on text-mode handles; fsync is
+                # best-effort durability only — atomicity comes from os.replace.
+                pass
         os.replace(tmp, path)
     except BaseException:
         # Best-effort cleanup of the temp file on any failure
