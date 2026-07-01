@@ -34,6 +34,16 @@ def file_lock(lock_path: Path, timeout: float = 5.0):
             yield
 
 
+_BACKOFF_BASE = 0.010   # 10 ms initial sleep
+_BACKOFF_MAX  = 0.200   # 200 ms cap
+
+
+def _backoff_sleep(attempt: int) -> None:
+    """Exponential backoff: 10ms, 20ms, 40ms … capped at 200ms."""
+    delay = min(_BACKOFF_BASE * (2 ** attempt), _BACKOFF_MAX)
+    time.sleep(delay)
+
+
 @contextmanager
 def _lock_windows(lock_path: Path, timeout: float):
     import msvcrt
@@ -41,6 +51,7 @@ def _lock_windows(lock_path: Path, timeout: float):
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     try:
         deadline = time.monotonic() + timeout
+        attempt = 0
         while True:
             try:
                 msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
@@ -50,7 +61,8 @@ def _lock_windows(lock_path: Path, timeout: float):
                     raise TimeoutError(
                         f"Could not acquire MIB lock at {lock_path} within {timeout}s"
                     )
-                time.sleep(0.05)
+                _backoff_sleep(attempt)
+                attempt += 1
         try:
             yield
         finally:
@@ -70,6 +82,7 @@ def _lock_posix(lock_path: Path, timeout: float):
     fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR)
     try:
         deadline = time.monotonic() + timeout
+        attempt = 0
         while True:
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -79,7 +92,8 @@ def _lock_posix(lock_path: Path, timeout: float):
                     raise TimeoutError(
                         f"Could not acquire MIB lock at {lock_path} within {timeout}s"
                     )
-                time.sleep(0.05)
+                _backoff_sleep(attempt)
+                attempt += 1
         try:
             yield
         finally:
