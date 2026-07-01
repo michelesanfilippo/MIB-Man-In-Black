@@ -13,6 +13,7 @@ from rich.panel import Panel
 from rich import print as rprint
 
 from mib.core.engine import MIB
+from mib.core.models import MemoryEntry, MemoryType
 from mib.utils.atomic import safe_write_text
 
 console = Console()
@@ -574,12 +575,60 @@ def neuralyze(agent: str, explain: bool):
         console.print(Panel(_format_neuralyze_preview(result),
                             title="[bold]Neuralyzation Complete[/bold]",
                             border_style="green"))
+        _write_last_report(agent, m.health.compute())
 
 
 def _format_neuralyze_preview(result: dict) -> str:
     """Thin wrapper around `mib.commands.preview.format_neuralyze_preview`."""
     from mib.commands.preview import format_neuralyze_preview
     return format_neuralyze_preview(result)
+
+
+# ── add ───────────────────────────────────────────────────────────────────────
+
+@main.command()
+@click.argument("content")
+@click.option("--type", "mem_type", default="knowledge",
+              type=click.Choice([t.value for t in MemoryType], case_sensitive=False),
+              help="Memory type (default: knowledge)")
+@click.option("--confidence", default=0.80, type=float, show_default=True,
+              help="Initial confidence 0.0–1.0")
+@click.option("--protected", is_flag=True, default=False,
+              help="Protect entry from archival")
+@click.option("--agent", default="user")
+def add(content: str, mem_type: str, confidence: float, protected: bool, agent: str):
+    """Manually add a memory entry to the DNA store.
+
+    \b
+    Examples:
+      mib add "user prefers no emojis in responses"
+      mib add "project uses Spring Boot 3.5" --type knowledge
+      mib add "Senior Java developer" --type identity --confidence 0.92 --protected
+    """
+    import uuid
+    from datetime import date as _date
+
+    m_type = MemoryType(mem_type)
+    entry = MemoryEntry(
+        id=f"{mem_type[:3]}-{uuid.uuid4().hex[:6]}",
+        type=m_type,
+        content=content,
+        confidence=max(0.0, min(1.0, confidence)),
+        created_at=_date.today(),
+        last_reinforced=_date.today(),
+        protected=protected,
+        protected_by="user" if protected else None,
+        protected_since=_date.today() if protected else None,
+        protected_reason="manually added with --protected" if protected else None,
+    )
+
+    m = _get_mib(agent)
+    entries = m.store.by_type(m_type)
+    entries.append(entry)
+    m.store.save_entries(m_type, entries)
+
+    lock_icon = " 🔒" if protected else ""
+    console.print(f"[green]✓[/green] [{mem_type}] {entry.id}{lock_icon}  {content!r}")
 
 
 # ── diff ──────────────────────────────────────────────────────────────────────
