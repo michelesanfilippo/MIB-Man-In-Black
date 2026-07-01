@@ -16,19 +16,18 @@ import datetime
 import tarfile
 import tempfile
 import threading
-import time
 from pathlib import Path
-from datetime import date, timedelta
-from unittest.mock import patch, MagicMock
+from datetime import date
+from unittest.mock import patch
 
 import pytest
 import yaml
 
-from mib.core.models import MemoryEntry, MemoryType, Petition, PetitionStatus
+from mib.core.models import MemoryEntry, MemoryType, Petition
 from mib.memory.store import MemoryStore
 from mib.utils import lock as lock_mod
 from mib.utils.lock import _backoff_sleep, file_lock
-from mib.utils.snapshot import create_snapshot, _snapshots_dir, should_snapshot
+from mib.utils.snapshot import create_snapshot
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -454,7 +453,7 @@ class TestSnapshotAtomic:
 
     def test_should_snapshot_true_when_no_previous(self, tmp_path):
         """should_snapshot is True when the snapshots dir is empty."""
-        from mib.utils.snapshot import should_snapshot, _last_snapshot_date
+        from mib.utils.snapshot import should_snapshot
         with patch("mib.utils.snapshot._snapshots_dir", return_value=tmp_path):
             assert should_snapshot() is True
 
@@ -509,7 +508,6 @@ class TestSnapshotAtomic:
         agent_dir.mkdir()
 
         threads_started = []
-        original_start = threading.Thread.start
 
         def track_start(self):
             threads_started.append(self)
