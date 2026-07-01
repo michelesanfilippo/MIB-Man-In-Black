@@ -6,18 +6,37 @@
 
 **Persistent memory curation and identity inference for AI agents.**
 
-[![Python](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/python-3.11+-yellow.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Status](https://img.shields.io/badge/status-alpha-orange.svg)]()
 [![Coverage](https://codecov.io/gh/michelesanfilippo/MIB-Man-In-Black/branch/main/graph/badge.svg)](https://codecov.io/gh/michelesanfilippo/MIB-Man-In-Black)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-red.svg)]()
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hook--native-purple.svg)]()
-[![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-hook--enabled-blue.svg)]()
+[![GitHub Copilot](https://img.shields.io/badge/GitHub%20Copilot-hook--native-blue.svg)]()
 [![MCP](https://img.shields.io/badge/MCP-server--ready-pink.svg)]()
 
 *Agents don't get smarter by remembering more. They get smarter by remembering better.*
 
 </div>
+
+## Install
+
+**macOS / Linux**
+```bash
+curl -fsSL https://raw.githubusercontent.com/michelesanfilippo/MIB-Man-In-Black/main/install.sh | sh
+```
+
+**Windows (PowerShell)**
+```powershell
+iwr https://raw.githubusercontent.com/michelesanfilippo/MIB-Man-In-Black/main/install.ps1 | iex
+```
+
+**Or with pip directly**
+```bash
+pip install mib-neuralyzer && mib setup
+```
+
+> Corporate/Bedrock gateway, Windows PATH fix, and source install → [docs/install-advanced.md](docs/install-advanced.md)
 
 ---
 
@@ -205,18 +224,9 @@ MIB runs on **Windows, macOS, and Linux** without modification.
 
 ---
 
-## Quick start — one command
+## Quick start
 
-```bash
-pip install mib-neuralyzer
-mib setup
-```
-
-`mib setup` walks you through everything interactively.
-
-After setup, MIB is fully operational. No other configuration required.
-
-> **note:** after `pip install`, if `mib` is not found, run the setup wizard once to get PATH instructions, or use `python -m mib` as a drop-in replacement for any `mib` command.
+`mib setup` walks you through everything interactively. After setup, MIB is fully operational — no other configuration required.
 
 ### Try MIB in 30 seconds (no API key)
 
@@ -225,8 +235,8 @@ pipeline on a synthetic transcript with a built-in conflict
 (`Java 11 → Java 21`, `Spring Boot 2 → Spring Boot 3`):
 
 ```bash
-git clone https://github.com/<owner>/mib.git
-cd mib
+git clone https://github.com/michelesanfilippo/MIB-Man-In-Black.git
+cd MIB-Man-In-Black
 pip install -e .
 python examples/demo_session.py            # rich, human-friendly output
 python examples/demo_session.py --json     # machine-readable summary
@@ -246,12 +256,11 @@ required. It's the fastest way to see what MIB actually does end-to-end.
 
 ### Provider extras
 
-The default `pip install mib-neuralyzer` is **local-only** — no cloud SDK is
-pulled in. Opt into a provider when you install:
+The default install is **local-only** — no cloud SDK pulled in. Opt into a provider:
 
 ```bash
 pip install "mib-neuralyzer[anthropic]"   # Anthropic API or Bedrock-compatible gateway
-pip install "mib-neuralyzer[ollama]"      # Local Ollama (uses stdlib urllib, no extra deps)
+pip install "mib-neuralyzer[ollama]"      # Local Ollama (fully private)
 pip install "mib-neuralyzer[all]"         # Anthropic + sentence-transformers + MCP
 ```
 
@@ -266,32 +275,6 @@ Try `mib --version` or `mib --help`
 Once `mib setup` is done and hooks are installed, MIB runs **fully automatically**.
 
 ---
-
-## Installation
-
-**From PyPI:**
-```bash
-pip install mib-neuralyzer
-```
-
-**Windows PATH (one-time fix if `mib` command is not found):**
-
-After `pip install`, Python scripts are installed to a `Scripts` directory that may not be on your PATH. Two options:
-
-```powershell
-# Option 1 — add Scripts to PATH for this session
-$env:PATH += ";$((python -c 'import sys; print(sys.prefix)'))\Scripts"
-
-# Option 2 — use python -m mib as a drop-in for all mib commands
-python -m mib setup
-python -m mib status
-```
-
-
-Just `mib setup` do it for you.
-
-
-**Verify**: start a Claude Code session and look for `<MIB_DNA>` in the system context, and `MIB  H:xx  C:xx` after the session ends.
 
 ---
 

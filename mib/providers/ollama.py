@@ -73,7 +73,8 @@ class OllamaClient:
         """Return True if Ollama is reachable."""
         try:
             req = urllib.request.Request(f"{self.base_url}/api/tags", method="GET")
-            with urllib.request.urlopen(req, timeout=3) as resp:
+            # B310: URL is user-configured Ollama base; not user-attacker-controlled.
+            with urllib.request.urlopen(req, timeout=3) as resp:  # nosec B310
                 return resp.status == 200
         except Exception:
             return False
@@ -87,5 +88,6 @@ def _post_json(url: str, payload: dict) -> str:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=30) as resp:
+    # B310: URL is user-configured Ollama base; scheme is http(s) by config.
+    with urllib.request.urlopen(req, timeout=30) as resp:  # nosec B310
         return resp.read().decode("utf-8")

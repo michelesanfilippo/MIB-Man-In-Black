@@ -5,47 +5,66 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: tests-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
-    runs-on: ${{ matrix.os }}
-
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-        python-version: ["3.11", "3.12"]
-
+  # Fast lane: lint + single-OS tests with coverage upload.
+  # Runs on every push and PR.
+  fast:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: ${{ matrix.python-version }}
+          python-version: "3.11"
 
-      - name: Install dependencies (with anthropic extra for full test coverage)
+      - name: Install dependencies
         run: pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check mib tests
 
       - name: Run tests with coverage
         run: pytest -m "not slow" --cov=mib --cov-report=term-missing --cov-report=xml -q
         env:
-          # Force UTF-8 on Windows so tests don't trip on glyphs in stdout
           PYTHONIOENCODING: "utf-8"
           PYTHONUTF8: "1"
 
       - name: Upload coverage report
-        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.11'
-        uses: codecov/codecov-action@v4
+        uses: codecov/codecov-action@v7
         with:
           file: coverage.xml
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
-  lint:
-    runs-on: ubuntu-latest
+  # Full matrix: runs only on push to main or when PR is labeled `full-ci`.
+  # Keeps PR feedback under 2 minutes while still proving cross-platform health.
+  full:
+    if: >
+      github.event_name == 'push' ||
+      contains(github.event.pull_request.labels.*.name, 'full-ci')
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python-version: ["3.11", "3.12"]
+
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
-      - run: pip install ruff
-      - run: ruff check mib tests
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run tests
+        run: pytest -m "not slow" -q
+        env:
+          PYTHONIOENCODING: "utf-8"
+          PYTHONUTF8: "1"

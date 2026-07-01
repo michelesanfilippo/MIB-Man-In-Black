@@ -1,0 +1,62 @@
+name: Security
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "pyproject.toml"
+      - "mib/**"
+      - ".github/workflows/security.yml"
+  pull_request:
+    paths:
+      - "pyproject.toml"
+      - "mib/**"
+  schedule:
+    # Weekly Monday 04:00 UTC
+    - cron: "0 4 * * 1"
+
+concurrency:
+  group: security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bandit:
+    name: Static analysis (bandit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - run: pip install bandit
+      - name: Run bandit on mib/ (high severity gate)
+        run: bandit -q -r mib -ll -iii
+
+  pip-audit:
+    name: Dependency CVE scan (pip-audit)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: Install pip-audit and project dependencies
+        run: |
+          pip install --upgrade pip pip-audit
+          # Install only declared PyPI dependencies, not the local editable package.
+          # pip-audit then audits only third-party packages.
+          pip install $(python -c "
+          import tomllib
+          with open('pyproject.toml','rb') as f:
+              t = tomllib.load(f)
+          deps = t['project']['dependencies']
+          extras = t['project'].get('optional-dependencies',{})
+          all_deps = deps + extras.get('dev',[])
+          all_deps = [d for d in all_deps if 'mib' not in d.lower()]
+          print(' '.join(all_deps))
+          ")
+      - name: Run pip-audit
+        run: pip-audit --strict

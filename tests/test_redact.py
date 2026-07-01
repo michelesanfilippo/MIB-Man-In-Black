@@ -31,6 +31,9 @@ POSITIVE_CASES = [
     ("private_ip_10",      "Server is at 10.0.5.42 right now",                    "private_ip"),
     ("private_ip_172",     "Reach 172.16.3.4 internally",                         "private_ip"),
     ("private_ip_192",     "192.168.1.100 is the router",                         "private_ip"),
+    ("home_path_windows",  "trace at C:\\Users\\alice\\Documents\\app.py:42",     "home_path_win"),
+    ("home_path_macos",    "config in /Users/bob/.config/app.yaml",               "home_path_unix"),
+    ("home_path_linux",    "logs under /home/charlie/var/log",                    "home_path_unix"),
 ]
 
 

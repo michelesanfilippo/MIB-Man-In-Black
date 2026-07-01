@@ -174,14 +174,14 @@ def setup():
     )
 
     console.print(
-        "[dim]  anthropic       — direct Anthropic API (api.anthropic.com)\n"
-        "  bedrock-gateway — Anthropic-compatible HTTP gateway (corporate proxy, AWS Bedrock wrapper, etc.)\n"
-        "  ollama          — local Ollama instance (fully private, no data leaves your machine)\n"
-        "  skip            — local-only mode, no LLM[/dim]"
+        "[dim]  anthropic — direct Anthropic API (api.anthropic.com)\n"
+        "  ollama    — local Ollama instance (fully private, no data leaves your machine)\n"
+        "  skip      — local-only mode, no LLM[/dim]"
     )
+    console.print("[dim]  Corporate/Bedrock gateway? Run: mib config set provider bedrock-gateway[/dim]\n")
     provider = click.prompt(
         "Which AI provider are you using?",
-        type=click.Choice(["anthropic", "bedrock-gateway", "ollama", "skip"], case_sensitive=False),
+        type=click.Choice(["anthropic", "ollama", "skip"], case_sensitive=False),
         default="skip",
     )
 
@@ -205,36 +205,6 @@ def setup():
             else:
                 console.print("[yellow]![/yellow] No key provided — falling back to local-only mode.")
 
-    elif provider == "bedrock-gateway":
-        console.print(
-            "[dim]A Bedrock-compatible gateway exposes the Anthropic Messages API\n"
-            "behind a custom URL, authenticated with a bearer token.\n"
-            "Set these two environment variables:[/dim]\n"
-            "  [bold]ANTHROPIC_BEDROCK_BASE_URL[/bold]  — the gateway base URL\n"
-            "  [bold]AWS_BEARER_TOKEN_BEDROCK[/bold]    — your bearer / access token\n"
-        )
-        existing_base  = os.environ.get("ANTHROPIC_BEDROCK_BASE_URL", "")
-        existing_token = os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "")
-        if existing_base and existing_token:
-            console.print("[green]✓[/green] Gateway credentials already set in environment.")
-            llm_configured = True
-        else:
-            base_url = click.prompt(
-                "Gateway base URL",
-                default=existing_base or "",
-            )
-            token = click.prompt(
-                "Bearer token",
-                default="",
-                hide_input=True,
-            )
-            if base_url and token:
-                _write_bedrock_gateway_to_profile(base_url, token)
-                console.print("[green]✓[/green] Gateway credentials saved to shell profile.")
-                llm_configured = True
-            else:
-                console.print("[yellow]![/yellow] Incomplete credentials — falling back to local-only mode.")
-
     elif provider == "ollama":
         from mib.providers.ollama import OllamaClient
         from mib.config import MibConfig, save_config, reload_config
@@ -253,19 +223,34 @@ def setup():
     else:
         console.print("[yellow]![/yellow] Running in local-only mode. Run [bold]mib setup[/bold] again to configure an LLM provider later.")
 
-    # ── Step 3: detect project context ───────────────────────────────────────
-    cwd = Path.cwd()
-    has_claude = (cwd / ".claude").exists()
-    has_git    = (cwd / ".git").exists()
+    # ── Step 3: auto-detect editors and install hooks ────────────────────────
+    has_claude_global  = (Path.home() / ".claude").exists()
+    has_copilot_global = (Path.home() / ".copilot").exists()
 
     console.print("\n[bold]Hook installation[/bold]")
-    console.print(f"[dim]Current directory: {cwd}[/dim]")
 
-    if has_claude or click.confirm("Install Claude Code hooks in this directory?", default=has_claude):
+    hooks_installed: list[str] = []
+
+    if has_claude_global:
+        console.print("[dim]  Claude Code detected — installing hooks automatically...[/dim]")
         _install_claude_code(agent)
+        hooks_installed.append("Claude Code")
+        # O1-T2: install status bar automatically when Claude Code is detected
+        _auto_install_statusbar(agent, editor="claude")
+    else:
+        if click.confirm("Install Claude Code hooks in this directory?", default=False):
+            _install_claude_code(agent)
+            hooks_installed.append("Claude Code")
+            _auto_install_statusbar(agent, editor="claude")
 
-    if has_git or click.confirm("Install GitHub Copilot context file in this directory?", default=False):
+    if has_copilot_global:
+        console.print("[dim]  GitHub Copilot detected — installing hooks automatically...[/dim]")
         _install_copilot(agent)
+        hooks_installed.append("GitHub Copilot")
+    else:
+        if click.confirm("Install GitHub Copilot context file in this directory?", default=False):
+            _install_copilot(agent)
+            hooks_installed.append("GitHub Copilot")
 
     # ── Step 4: PATH check (Windows only) ────────────────────────────────────
     import platform
@@ -285,75 +270,36 @@ def setup():
         )
 
     # ── Summary ───────────────────────────────────────────────────────────────
-    console.print("\n[bold green]MIB is ready.[/bold green]")
+    hooks_display = "  |  ".join(
+        f"[green]{h} ✓[/green]" for h in hooks_installed
+    ) or "[yellow]none (run mib install --hook claude-code)[/yellow]"
+
+    console.print("\n[bold green]✓ MIB is active[/bold green]")
     console.print(
-        f"\n  [dim]DNA path:  {base}[/dim]\n"
-        f"  [dim]Agent:     {agent}[/dim]\n"
-        f"  [dim]LLM mode:  {'enabled (' + provider + ')' if llm_configured else 'local-only'}[/dim]\n"
+        f"  DNA:      [dim]{base}[/dim]\n"
+        f"  Hooks:    {hooks_display}\n"
+        f"  Provider: [dim]{'enabled (' + provider + ')' if llm_configured else 'local-only  (run mib config set provider anthropic to enable LLM)'}[/dim]\n"
     )
-    console.print("[dim]Run [bold]mib status[/bold] to check your DNA health at any time.[/dim]\n")
+
+    # O3-T2: run doctor automatically so user sees issues immediately
+    from mib.doctor.checks import run_all as _run_all
+    console.print("[dim]Running self-check...[/dim]")
+    _results = _run_all(agent=agent, llm_client=None)
+    _table = Table(show_header=True, header_style="bold")
+    _table.add_column("Check", width=28)
+    _table.add_column("Status", width=6)
+    _table.add_column("Detail")
+    _status_colors = {"PASS": "green", "WARN": "yellow", "FAIL": "red", "SKIP": "dim"}
+    for _r in _results:
+        _color = _status_colors.get(_r["status"], "white")
+        _table.add_row(_r["name"], f"[{_color}]{_r['status']}[/{_color}]", _r["detail"])
+    console.print(_table)
 
 
 def _build_transcript_from_jsonl(session_id: str, cwd: str) -> str:
-    """
-    Reconstruct a Human/Assistant transcript from the Claude Code session JSONL.
-
-    Claude Code stores every session in ~/.claude/projects/<slug>/<session_id>.jsonl.
-    Each line is a JSON object; we pick the ones with role user/assistant and
-    extract the plain-text content, skipping tool calls and thinking blocks.
-    """
-    if not session_id:
-        return ""
-
-    try:
-        # Derive project slug from cwd (Claude Code replaces path separators with -)
-        slug = cwd.replace("\\", "-").replace("/", "-").replace(":", "-").lstrip("-") if cwd else None
-        projects_root = Path.home() / ".claude" / "projects"
-
-        # Find the JSONL: prefer the slug-derived path, fall back to a glob search
-        candidates: list[Path] = []
-        if slug:
-            candidates.append(projects_root / slug / f"{session_id}.jsonl")
-        candidates += sorted(projects_root.rglob(f"{session_id}.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True)
-
-        jsonl_path = next((p for p in candidates if p.exists()), None)
-        if not jsonl_path:
-            return ""
-
-        turns: list[str] = []
-        for raw in jsonl_path.read_text(encoding="utf-8").splitlines():
-            try:
-                obj = json.loads(raw)
-            except Exception:
-                continue
-
-            msg = obj.get("message", {})
-            role = msg.get("role")
-            if role not in ("user", "assistant"):
-                continue
-
-            content = msg.get("content", "")
-
-            # content may be a plain string or a list of blocks
-            if isinstance(content, str):
-                text = content.strip()
-            elif isinstance(content, list):
-                parts = []
-                for block in content:
-                    if isinstance(block, dict) and block.get("type") == "text":
-                        parts.append(block.get("text", "").strip())
-                text = "\n".join(p for p in parts if p)
-            else:
-                continue
-
-            if text:
-                label = "Human" if role == "user" else "Assistant"
-                turns.append(f"{label}: {text}")
-
-        return "\n\n".join(turns)
-
-    except Exception:
-        return ""
+    """Thin wrapper around `mib.commands.transcript.build_transcript_from_jsonl`."""
+    from mib.commands.transcript import build_transcript_from_jsonl
+    return build_transcript_from_jsonl(session_id, cwd)
 
 
 def _write_api_key_to_profile(api_key: str) -> None:
@@ -362,20 +308,6 @@ def _write_api_key_to_profile(api_key: str) -> None:
     line    = f'\nexport ANTHROPIC_API_KEY="{api_key}"\n'
     line_ps = f'\n$env:ANTHROPIC_API_KEY = "{api_key}"\n'
     _append_to_shell_profile(line, line_ps, hint=f'$env:ANTHROPIC_API_KEY = "{api_key[:8]}..."')
-
-
-def _write_bedrock_gateway_to_profile(base_url: str, token: str) -> None:
-    """Best-effort: append Bedrock gateway env vars to shell profile."""
-
-    line = (
-        f'\nexport ANTHROPIC_BEDROCK_BASE_URL="{base_url}"\n'
-        f'export AWS_BEARER_TOKEN_BEDROCK="{token}"\n'
-    )
-    line_ps = (
-        f'\n$env:ANTHROPIC_BEDROCK_BASE_URL = "{base_url}"\n'
-        f'$env:AWS_BEARER_TOKEN_BEDROCK = "{token}"\n'
-    )
-    _append_to_shell_profile(line, line_ps, hint=f'$env:ANTHROPIC_BEDROCK_BASE_URL = "{base_url}"')
 
 
 def _append_to_shell_profile(line_unix: str, line_ps: str, hint: str) -> None:
@@ -604,9 +536,22 @@ def restore(agent: str, snapshot_date: str):
     if backup:
         console.print(f"[dim]Current state backed up to {backup}[/dim]")
 
-    # Extract snapshot
+    # Extract snapshot — use the `data` filter (Python 3.12+) to block
+    # path-traversal and absolute paths in the archive. Falls back to a
+    # manual prefix check on older interpreters.
+    target_root = agent_dir.parent.resolve()
     with _tarfile.open(snap_path, "r:gz") as tar:
-        tar.extractall(agent_dir.parent)
+        try:
+            tar.extractall(agent_dir.parent, filter="data")
+        except TypeError:
+            # Python < 3.12: validate members manually
+            safe_members = []
+            for m in tar.getmembers():
+                resolved = (target_root / m.name).resolve()
+                if not str(resolved).startswith(str(target_root)):
+                    raise RuntimeError(f"Refusing unsafe path in snapshot: {m.name}")
+                safe_members.append(m)
+            tar.extractall(agent_dir.parent, members=safe_members)  # nosec B202
     console.print(f"[green]✓[/green] Restored from {snap_path}")
 
 
@@ -631,32 +576,10 @@ def neuralyze(agent: str, explain: bool):
                             border_style="green"))
 
 
-_NEURALYZE_ACTION_KEYS = ("archive", "promote", "consolidate", "protect")
-
 def _format_neuralyze_preview(result: dict) -> str:
-    lines = []
-    for action in _NEURALYZE_ACTION_KEYS:
-        entries = result.get(action, [])
-        if not entries:
-            continue
-        lines.append(f"[bold]{action.upper()}  ({len(entries)})[/bold]")
-        for e in entries:
-            if not isinstance(e, dict):
-                continue
-            reason = e.get("reason") or e.get("to_type") or ""
-            lines.append(
-                f"  · {e.get('id','?')}  [{e.get('type','?')}]"
-                f"  \"{e.get('content','?')}\"  {reason}"
-            )
-        lines.append("")
-    if "health_delta" in result:
-        h_delta = result["health_delta"]
-        delta_str = f" ({'+' if h_delta >= 0 else ''}{h_delta})" if h_delta != 0 else ""
-        lines.append(
-            f"Health: {result['health_before']} -> {result['health_after']}{delta_str}  |  "
-            f"Coherence: {result['coherence_before']} -> {result['coherence_after']}"
-        )
-    return "\n".join(lines) if lines else "Nothing to do."
+    """Thin wrapper around `mib.commands.preview.format_neuralyze_preview`."""
+    from mib.commands.preview import format_neuralyze_preview
+    return format_neuralyze_preview(result)
 
 
 # ── diff ──────────────────────────────────────────────────────────────────────
@@ -842,9 +765,17 @@ def hook_session_end(agent: str, transcript: str):
         # Write last known scores for status-line polling
         _write_last_report(agent, report)
 
-        Console(stderr=True).print(
-            f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]"
-        )
+        try:
+            Console(stderr=True).print(
+                f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]"
+            )
+        except OSError:
+            # Legacy Windows console can fail Rich's styled write ([Errno 22]
+            # Invalid argument). Fall back to a plain stderr print so the
+            # session-end hook never crashes just to render the status line.
+            sys.stderr.write(
+                f"MIB  H:{report.health_score}  C:{report.coherence_score}\n"
+            )
     except Exception as exc:
         _log_hook_error("session-end", agent, exc)
         # Surface the failure to the status bar so the user sees something
@@ -1006,10 +937,11 @@ def set_statusbar(agent: str, editor: str):
     else:
         script_path = scripts_dir / "statusbar.sh"
         content = _STATUSBAR_SH.replace("MIB_AGENT", agent)
-        script_path.chmod(0o755)
         command = str(script_path)
 
     script_path.write_text(content, encoding="utf-8")
+    if not is_windows:
+        script_path.chmod(0o755)
     console.print(f"[green]✓[/green] Script written to [dim]{script_path}[/dim]")
 
     # Detect editor if auto
@@ -1087,8 +1019,10 @@ def _install_claude_code(agent: str = "user"):
     hooks = existing.setdefault("hooks", {})
     start_cmd = "mib hook session-start" if agent == "user" else f"mib hook session-start --agent {agent}"
     end_cmd   = "mib hook session-end"   if agent == "user" else f"mib hook session-end --agent {agent}"
+    stop_cmd = "mib hook stop" if agent == "user" else f"mib hook stop --agent {agent}"
     hooks["SessionStart"] = [{"matcher": "", "hooks": [{"type": "command", "command": start_cmd}]}]
-    hooks["SessionEnd"]   = [{"matcher": "", "hooks": [{"type": "command", "command": end_cmd}]}]
+    hooks["Stop"]         = [{"matcher": "", "hooks": [{"type": "command", "command": stop_cmd,  "timeout": 8}]}]
+    hooks["SessionEnd"]   = [{"matcher": "", "hooks": [{"type": "command", "command": end_cmd,   "timeout": 8}]}]
 
     # MCP server
     mib_path = shutil.which("mib") or "mib"
@@ -1123,6 +1057,59 @@ def _install_copilot(agent: str):
 
     safe_write_text(settings_path, json.dumps(existing, indent=2))
     console.print(f"[green]✓[/green] MIB hooks installed in [dim]{settings_path}[/dim]")
+
+    # Write the DNA to copilot-instructions.md immediately so the agent has
+    # context from the very first session — no manual copilot-sync required.
+    instructions_path = Path.cwd() / ".github" / "copilot-instructions.md"
+    if instructions_path.parent.exists():
+        m = _get_mib(agent)
+        ctx = m.inject_context()
+        safe_write_text(
+            instructions_path,
+            f"<!-- MIB DNA — auto-updated by `mib copilot-sync` -->\n{ctx}\n",
+        )
+        console.print(f"[green]✓[/green] DNA written to [dim]{instructions_path}[/dim]")
+    else:
+        console.print(
+            "[yellow]![/yellow] No [bold].github/[/bold] directory found here.\n"
+            "  Run [bold]mib copilot-sync[/bold] from your project root to inject the DNA."
+        )
+
+
+
+def _auto_install_statusbar(agent: str, editor: str) -> None:
+    """Install status bar for the given editor during setup (silent, no prompts)."""
+    import platform
+
+    scripts_dir = Path.home() / ".mib" / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+
+    is_windows = platform.system() == "Windows"
+    if is_windows:
+        script_path = scripts_dir / "statusbar.ps1"
+        content = _STATUSBAR_PS1.replace("MIB_AGENT", agent)
+        command = f"pwsh -NoProfile -NonInteractive -File {script_path}"
+    else:
+        script_path = scripts_dir / "statusbar.sh"
+        content = _STATUSBAR_SH.replace("MIB_AGENT", agent)
+        command = str(script_path)
+
+    script_path.write_text(content, encoding="utf-8")
+    if not is_windows:
+        script_path.chmod(0o755)
+
+    if editor == "claude":
+        settings_path = Path.home() / ".claude" / "settings.json"
+        settings_path.parent.mkdir(parents=True, exist_ok=True)
+        existing: dict = {}
+        if settings_path.exists():
+            try:
+                existing = json.loads(settings_path.read_text(encoding="utf-8"))
+            except Exception:
+                pass
+        existing["statusLine"] = {"type": "command", "command": command, "refreshInterval": 60}
+        safe_write_text(settings_path, json.dumps(existing, indent=2))
+        console.print(f"[green]✓[/green] Status bar configured in [dim]{settings_path}[/dim]")
 
 
 # ── copilot-sync ──────────────────────────────────────────────────────────────

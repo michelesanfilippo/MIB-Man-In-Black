@@ -26,7 +26,7 @@ def _last_snapshot_date() -> datetime.date | None:
         return None
     files = sorted(sdir.glob("*.tar.gz"), reverse=True)
     for f in files:
-        stem = f.stem  # e.g. "2026-06-18"
+        stem = f.with_suffix("").stem  # strip both .gz and .tar → "2026-06-18"
         try:
             return datetime.date.fromisoformat(stem)
         except ValueError:
@@ -45,22 +45,27 @@ def should_snapshot() -> bool:
 def create_snapshot(agent_dir: Path) -> Path | None:
     """
     Create a .tar.gz snapshot of `agent_dir`.
+    Writes to a .tmp file first, then renames atomically on success so
+    a mid-write crash never leaves a corrupt archive behind.
     Prunes old snapshots to keep at most RETENTION_COUNT.
     Returns the path of the created snapshot, or None on failure.
     """
+    sdir = _snapshots_dir()
+    today = datetime.date.today().isoformat()
+    snap_path = sdir / f"{today}.tar.gz"
+    tmp_path  = sdir / f"{today}.tar.gz.tmp"
     try:
-        sdir = _snapshots_dir()
         sdir.mkdir(parents=True, exist_ok=True)
-
-        today = datetime.date.today().isoformat()
-        snap_path = sdir / f"{today}.tar.gz"
-
-        with tarfile.open(snap_path, "w:gz") as tar:
+        with tarfile.open(tmp_path, "w:gz") as tar:
             tar.add(agent_dir, arcname=agent_dir.name)
-
+        tmp_path.replace(snap_path)  # atomic rename
         _prune_snapshots(sdir)
         return snap_path
     except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except Exception:
+            pass
         return None
 
 

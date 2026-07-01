@@ -5,6 +5,10 @@ on:
     branches:
       - release
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     # Skip version-bump commits to avoid re-triggering (GITHUB_TOKEN pushes
@@ -20,7 +24,7 @@ jobs:
         with:
           fetch-depth: 0   # full history needed to read existing tags
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
@@ -72,10 +76,10 @@ jobs:
           git add pyproject.toml
           git diff --cached --quiet || git commit -m "chore: bump version to ${{ steps.ver.outputs.version }}"
           git tag ${{ steps.ver.outputs.tag }}
-          git push origin HEAD:main --follow-tags
+          git push origin HEAD:release --follow-tags
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: ${{ steps.ver.outputs.tag }}

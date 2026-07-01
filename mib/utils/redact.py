@@ -52,6 +52,11 @@ _PATTERNS: list[tuple[str, re.Pattern]] = [
         r"|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}"
         r"|192\.168\.\d{1,3}\.\d{1,3})\b"
     )),
+    # Filesystem paths revealing the user's account name. Match the prefix
+    # and the username segment; whatever follows is preserved so the path
+    # context remains debuggable.
+    ("home_path_win", re.compile(r"[A-Za-z]:\\Users\\[^\\\s'\"<>|*?]+")),
+    ("home_path_unix", re.compile(r"/(?:Users|home)/[A-Za-z0-9_\-.]+")),
 ]
 
 

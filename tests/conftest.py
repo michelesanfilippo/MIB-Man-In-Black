@@ -6,7 +6,7 @@ import json
 import tempfile
 from datetime import date, timedelta
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -15,6 +15,16 @@ from mib.core.models import (
     ConflictRef, Event, MemoryEntry, MemoryType, SignalType,
 )
 from mib.memory.store import MemoryStore
+
+
+# ── Isolate error log from real ~/.mib/mib_error.log ─────────────────────────
+
+@pytest.fixture(autouse=True)
+def _isolate_error_log(tmp_path):
+    """Redirect mib_error.log writes to a per-test temp file."""
+    fake_log = tmp_path / "mib_error.log"
+    with patch("mib.utils.logging._LOG_PATH", fake_log):
+        yield
 
 
 # ── Store / engine fixtures ───────────────────────────────────────────────────

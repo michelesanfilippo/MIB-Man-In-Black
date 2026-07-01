@@ -59,6 +59,10 @@ class MemoryStore:
         (self.path / TELEMETRY_DIR).mkdir(exist_ok=True)
         # Per-session in-memory cache — None means "no active session"
         self._cache: Optional[dict[MemoryType, list[MemoryEntry]]] = None
+        # Types mutated during the session that need a single deferred disk flush
+        self._deferred_types: set[MemoryType] = set()
+        # Petitions cached for the duration of the session
+        self._petitions_cache: Optional[list[Petition]] = None
         # Auto-migrate legacy YAML files on first access
         try:
             from mib.migrations import migrate_agent_dir
@@ -71,12 +75,28 @@ class MemoryStore:
     def begin_session(self) -> None:
         """Pre-load all active entries into memory. Call once before a pipeline."""
         self._cache = {}
+        self._deferred_types = set()
+        self._petitions_cache = None
         for mem_type in MemoryType:
             self._cache[mem_type] = self._load_type_from_disk(mem_type)
 
     def end_session(self) -> None:
-        """Discard the in-memory cache. Call after the pipeline completes."""
+        """Flush deferred writes to disk, then discard the in-memory caches."""
+        self._flush_deferred()
         self._cache = None
+        self._deferred_types = set()
+        self._petitions_cache = None
+
+    def _flush_deferred(self) -> None:
+        """Write all dirty types to disk in one pass. No-op outside a session."""
+        if self._cache is None or not self._deferred_types:
+            return
+        for mem_type in self._deferred_types:
+            entries = self._cache[mem_type]
+            filepath = self.path / TYPE_FILES[mem_type]
+            data = [e.model_dump(mode="json") for e in entries]
+            safe_write_text(filepath, yaml.dump(data, allow_unicode=True, sort_keys=False))
+        self._deferred_types = set()
 
     def _load_type_from_disk(self, mem_type: MemoryType) -> list[MemoryEntry]:
         filepath = self.path / TYPE_FILES[mem_type]
@@ -116,12 +136,15 @@ class MemoryStore:
     # ── Write ─────────────────────────────────────────────────────────────────
 
     def save_entries(self, mem_type: MemoryType, entries: list[MemoryEntry]) -> None:
-        filepath = self.path / TYPE_FILES[mem_type]
-        data = [e.model_dump(mode="json") for e in entries]
-        safe_write_text(filepath, yaml.dump(data, allow_unicode=True, sort_keys=False))
-        # Keep cache in sync when a session is active
         if self._cache is not None:
+            # Inside a session: update cache and mark dirty — flush deferred to end_session()
             self._cache[mem_type] = list(entries)
+            self._deferred_types.add(mem_type)
+        else:
+            # Outside a session: write through immediately (stateless path)
+            filepath = self.path / TYPE_FILES[mem_type]
+            data = [e.model_dump(mode="json") for e in entries]
+            safe_write_text(filepath, yaml.dump(data, allow_unicode=True, sort_keys=False))
 
     def archive_entry(self, entry: MemoryEntry, reason: ArchiveReason) -> None:
         today = date.today()
@@ -422,6 +445,21 @@ class MemoryStore:
 
             section_chars = sum(len(line) + 1 for line in section_lines)
             if chars_used + section_chars > token_budget_chars:
+                # Fit as many entry lines as the remaining budget allows so the
+                # agent always gets at least the highest-confidence entries
+                # rather than an empty injection when one section is oversized.
+                available = token_budget_chars - chars_used
+                partial: list[str] = [section_lines[0]]  # always include header
+                used = len(section_lines[0]) + 1
+                for entry_line in section_lines[1:]:
+                    cost = len(entry_line) + 1
+                    if used + cost > available:
+                        break
+                    partial.append(entry_line)
+                    used += cost
+                if len(partial) > 1:  # header + at least one entry
+                    lines.extend(partial)
+                    chars_used += used
                 break
 
             lines.extend(section_lines)
@@ -849,22 +887,29 @@ class MemoryStore:
     _PETITION_TTL_SESSIONS = 10  # auto-expire after N sessions unresolved
 
     def load_petitions(self) -> list[Petition]:
+        if self._petitions_cache is not None:
+            return list(self._petitions_cache)
         path = self.path / TELEMETRY_DIR / self._PETITIONS_FILE
         if not path.exists():
-            return []
-        raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-        result = []
-        for item in raw:
-            try:
-                result.append(Petition(**item))
-            except Exception:
-                continue
+            result: list[Petition] = []
+        else:
+            raw = yaml.safe_load(path.read_text(encoding="utf-8")) or []
+            result = []
+            for item in raw:
+                try:
+                    result.append(Petition(**item))
+                except Exception:
+                    continue
+        if self._cache is not None:
+            self._petitions_cache = list(result)
         return result
 
     def save_petitions(self, petitions: list[Petition]) -> None:
         path = self.path / TELEMETRY_DIR / self._PETITIONS_FILE
         data = [p.model_dump(mode="json") for p in petitions]
         safe_write_text(path, yaml.dump(data, allow_unicode=True, sort_keys=False))
+        if self._cache is not None:
+            self._petitions_cache = list(petitions)
 
     def add_petition(self, entry_a: MemoryEntry, entry_b: MemoryEntry) -> Petition:
         """Create a new PENDING petition for two conflicting entries."""
