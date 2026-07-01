@@ -179,6 +179,7 @@ def test_install_claude_code_creates_settings(runner, home, tmp_path):
     assert settings.exists()
     data = json.loads(settings.read_text())
     assert "SessionStart" in data["hooks"]
+    assert "Stop" in data["hooks"]
     assert "SessionEnd" in data["hooks"]
     assert "mib" in data["mcpServers"]
 

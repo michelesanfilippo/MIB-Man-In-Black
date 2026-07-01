@@ -1019,8 +1019,10 @@ def _install_claude_code(agent: str = "user"):
     hooks = existing.setdefault("hooks", {})
     start_cmd = "mib hook session-start" if agent == "user" else f"mib hook session-start --agent {agent}"
     end_cmd   = "mib hook session-end"   if agent == "user" else f"mib hook session-end --agent {agent}"
+    stop_cmd = "mib hook stop" if agent == "user" else f"mib hook stop --agent {agent}"
     hooks["SessionStart"] = [{"matcher": "", "hooks": [{"type": "command", "command": start_cmd}]}]
-    hooks["SessionEnd"]   = [{"matcher": "", "hooks": [{"type": "command", "command": end_cmd}]}]
+    hooks["Stop"]         = [{"matcher": "", "hooks": [{"type": "command", "command": stop_cmd,  "timeout": 8}]}]
+    hooks["SessionEnd"]   = [{"matcher": "", "hooks": [{"type": "command", "command": end_cmd,   "timeout": 8}]}]
 
     # MCP server
     mib_path = shutil.which("mib") or "mib"
