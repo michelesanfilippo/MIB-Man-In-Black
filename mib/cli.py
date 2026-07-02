@@ -819,12 +819,14 @@ def hook_session_end(agent: str, transcript: str):
                 f"[dim]MIB  H:{report.health_score}  C:{report.coherence_score}[/dim]"
             )
         except OSError:
-            # Legacy Windows console can fail Rich's styled write ([Errno 22]
-            # Invalid argument). Fall back to a plain stderr print so the
-            # session-end hook never crashes just to render the status line.
-            sys.stderr.write(
-                f"MIB  H:{report.health_score}  C:{report.coherence_score}\n"
-            )
+            # stderr is a non-TTY pipe (hook context) — swallow silently.
+            # Scores are already persisted via _write_last_report above.
+            try:
+                sys.stderr.write(
+                    f"MIB  H:{report.health_score}  C:{report.coherence_score}\n"
+                )
+            except OSError:
+                pass
     except Exception as exc:
         _log_hook_error("session-end", agent, exc)
         # Surface the failure to the status bar so the user sees something
