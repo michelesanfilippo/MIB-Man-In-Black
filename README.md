@@ -71,6 +71,11 @@ Events → Knowledge → Patterns → Identity
 
 MIB is **orthogonal** to all three. Use them together.
 
+**NEXT STEPS**
+| FUNCTIONALITY | Status | Description |
+|---|---|---|
+| **Graph Memory** | Work In progress | Convert memory into Graph using nodes as memories and weighted edges as connections |
+
 ---
 
 ## What MIB actually does
